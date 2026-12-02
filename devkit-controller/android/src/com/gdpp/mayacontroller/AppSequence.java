@@ -75,10 +75,16 @@ final class AppSequence {
     if(!opened||now-lastOpenAt>=1500){opened=true;lastOpenAt=now;return Action.OPEN;}
     return Action.NONE;
   }
+  private boolean activeConfirmed(long now){
+    if(working==VoiceService.SESAME)return true;
+    if(activeSince<0)activeSince=now;
+    return now-activeSince>=2000;
+  }
   Action step(int visibleService,Screen screen,long now){
     if(!busy())return Action.NONE;
     if(expire(now))return Action.NONE;
-    if(phase==Phase.TARGET&&working!=target){working=selected=target;opened=false;sent=false;}
+    if(phase==Phase.TARGET&&working!=target){working=selected=target;opened=false;sent=false;activeSince=-1;}
+    if(visibleService!=working||screen!=Screen.ACTIVE)activeSince=-1;
     if(visibleService!=working)return observe(visibleService,now);
     if(screen==Screen.AMBIGUOUS){
       if(ambiguousSince<0)ambiguousSince=now;
@@ -108,21 +114,20 @@ final class AppSequence {
     }
     if(phase==Phase.TARGET){
       if(screen==Screen.BLOCKED){fail("선택 앱 음성 한도/오류로 자동 연결을 중단했어요");return Action.NONE;}
-      if(screen==Screen.ACTIVE){finish();return Action.NONE;}
+      if(screen==Screen.ACTIVE){if(activeConfirmed(now))finish();return Action.NONE;}
       if(screen!=Screen.IDLE)return Action.NONE;
       if(!resume){finish();return Action.NONE;}
       phase=Phase.STARTING;sent=false;deadline=now+35000;
     }
     if(phase==Phase.STARTING){
-      if(screen!=Screen.ACTIVE)activeSince=-1;
       if(screen==Screen.BLOCKED){
         if(redirect){phase=Phase.STOPPING;sent=true;opened=false;redirect=false;deadline=now+35000;return Action.STOP;}
         fail("선택 앱 음성 한도/오류로 연결하지 못했어요");return Action.NONE;
       }
       if(screen==Screen.ACTIVE){
         if(redirect){phase=Phase.STOPPING;sent=false;opened=false;redirect=false;resume=true;deadline=now+35000;return Action.NONE;}
-        // Gemini Live briefly exposes End before a quota error. Require stable UI before LED ON.
-        if(working!=VoiceService.SESAME){if(activeSince<0)activeSince=now;if(now-activeSince<2000)return Action.NONE;}
+        // Gemini Live can expose End briefly before settling or showing a quota error.
+        if(!activeConfirmed(now))return Action.NONE;
         finish();return Action.NONE;
       }
       if(screen==Screen.IDLE&&!sent&&now>=notBefore){sent=true;return Action.START;}

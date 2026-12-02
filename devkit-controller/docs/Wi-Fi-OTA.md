@@ -1,6 +1,6 @@
 # SilverTalk DevKit Wi-Fi OTA
 
-제작자 SunjooAn · 갤럭시 앱 1.12.2 · ESP32 DevKit 펌웨어 2.0.4
+제작자 SunjooAn · 갤럭시 앱 1.12.3 · ESP32 DevKit 펌웨어 2.0.4
 
 지원 보드는 CH340 USB-C가 달린 ESP32-WROOM-32 DevKit 4 MB와 기존 SilverTalk 단일 앱 파티션입니다. 첫 전환 뒤에는 BF414의 충전과 갤럭시의 일반 USB 제어를 그대로 사용합니다. 펌웨어 파일 전송 경로는 같은 공유기의 Wi-Fi입니다.
 

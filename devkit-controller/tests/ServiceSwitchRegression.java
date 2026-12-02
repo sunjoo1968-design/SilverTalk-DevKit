@@ -13,6 +13,34 @@ final class ServiceSwitchRegression {
     if(sequence.switchingService()!=expected)throw new AssertionError("Incorrect switching feedback");
   }
 
+  private static void alreadyOpenGeminiDoesNotClearReadyBeforeCallIsConfirmed(){
+    AppSequence sequence=new AppSequence(SESAME);
+    CallState calls=new CallState();
+    sequence.select(GEMINI,100,true);
+    expect(sequence,SESAME,AppSequence.Screen.ACTIVE,101,AppSequence.Action.STOP);
+    expect(sequence,SESAME,AppSequence.Screen.IDLE,200,AppSequence.Action.NONE);
+    expect(sequence,SESAME,AppSequence.Screen.IDLE,201,AppSequence.Action.OPEN);
+
+    // Gemini may show End before its mic controls or a stable live call are visible.
+    AppSequence.Screen active=VoiceLabels.classifyGemini(0,1,0,0,false,false,false);
+    calls.observe(GEMINI,active,300);
+    expect(sequence,GEMINI,active,300,AppSequence.Action.NONE);
+    if(!sequence.switchingService()&&!calls.active(GEMINI))
+      throw new AssertionError("SLEEP was emitted between READY and the confirmed Gemini call");
+
+    calls.observe(GEMINI,AppSequence.Screen.UNKNOWN,600);
+    expect(sequence,GEMINI,AppSequence.Screen.UNKNOWN,600,AppSequence.Action.NONE);
+    calls.observe(GEMINI,active,700);
+    expect(sequence,GEMINI,active,700,AppSequence.Action.NONE);
+    expectSwitching(sequence,true);
+    calls.observe(GEMINI,active,2699);
+    expect(sequence,GEMINI,active,2699,AppSequence.Action.NONE);
+    expectSwitching(sequence,true);
+    if(!calls.observe(GEMINI,active,2700))throw new AssertionError("Expected confirmed Gemini call");
+    expect(sequence,GEMINI,active,2700,AppSequence.Action.NONE);
+    expectSwitching(sequence,false);
+  }
+
   private static AppSequence returningToGemini(){
     AppSequence sequence=new AppSequence(GEMINI);
     expectSwitching(sequence,false);
@@ -37,6 +65,7 @@ final class ServiceSwitchRegression {
   }
 
   public static void main(String[] args){
+    alreadyOpenGeminiDoesNotClearReadyBeforeCallIsConfirmed();
     AppSequence sequence=returningToGemini();
     // The switch settles back on Gemini before its in-flight start reports ACTIVE.
     sequence.select(SESAME,1930,true);
