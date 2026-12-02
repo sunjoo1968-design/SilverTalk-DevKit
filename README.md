@@ -1,12 +1,14 @@
 # SilverTalk DevKit
 
-제작자 SunjooAn · 갤럭시 앱 1.10 · ESP32 DevKit 펌웨어 1.8
+제작자 SunjooAn · 갤럭시 앱 1.12.2 · ESP32 DevKit 펌웨어 2.0.4
 
 SilverTalk는 ESP32-WROOM-32 박스의 물리 버튼으로 갤럭시에서 AI 음성 대화를 시작하고 마이크를 제어합니다. USB 또는 Wi-Fi로 박스를 연결하고, 보호자가 A·B 위치에 ChatGPT, Gemini Live, Sesame, Pi를 배정할 수 있습니다. 음성 입출력은 갤럭시의 마이크와 스피커를 사용합니다.
 
 ## 설치와 사용
 
-[GitHub 배포 ZIP](https://github.com/sunjoo1968-design/SilverTalk-DevKit/releases/latest)에는 갤럭시 APK, 기존 박스 업데이트용 펌웨어, 새 박스 설치용 통합 펌웨어, 설치 안내와 배선도가 들어 있습니다.
+최신 배포 ZIP에는 앱 1.12.2, 서명된 OTA 펌웨어 2.0.4, PC 초기 설치 파일, 배선도와 부품표, PCB 거버와 케이스 STL이 들어 있습니다. [최신 ZIP 바로 다운로드](https://github.com/sunjoo1968-design/SilverTalk-DevKit/releases/latest/download/SilverTalk-DevKit-Latest.zip)
+
+OTA를 지원하는 박스는 BF414를 연결한 채 **보호자 설정 → ESP32 Wi-Fi 업데이트**에서 서명된 ZIP을 선택합니다. 새 보드나 구형 단일 앱 보드는 최초 한 번 PC에서 설치합니다. 기존 SilverTalk 보드의 전환 절차는 Wi-Fi 설정을 보존합니다. [갤럭시 OTA 안내](devkit-controller/docs/Wi-Fi-OTA.md) · [PC 플래싱 안내](devkit-controller/docs/펌웨어-플래싱.md)
 
 - [설치와 보호자 설정](devkit-controller/docs/설치안내.md)
 - [ESP32 펌웨어 플래싱 상세 안내](devkit-controller/docs/펌웨어-플래싱.md)
@@ -14,7 +16,11 @@ SilverTalk는 ESP32-WROOM-32 박스의 물리 버튼으로 갤럭시에서 AI �
 
 통화 중 대기 버튼을 3초 눌러 연속 대화를 켜고, 짧게 눌러 음소거 대기로 돌아옵니다. 선택 사양인 연속 대화 전용 버튼은 GPIO33, 전용 LED는 GPIO13에 연결합니다.
 
-앱 1.10은 서비스 전환 중 선택이 다시 바뀌면 마지막 스위치 위치를 기준으로 통화를 유지합니다. 앱 1.9에서 수정한 짧은 Wi-Fi 지연 대응도 포함합니다. 다른 기종에서는 PD 충전과 USB 호스트 동시 동작 및 사용할 AI 앱의 마이크 제어를 설치할 때 확인하세요.
+펌웨어 2.0.3부터 OLED에 PTT 중에는 큰 `TALK`, 연속 대화 중에는 큰 `LIVE`가 표시됩니다. 갤럭시에서 마이크가 열린 상태를 확인한 뒤 표시하고, 다시 음소거되면 `MUTED`를 잠시 표시합니다.
+
+통화 중 A/B 스위치를 바꾸면 새 서비스가 연결되는 동안 선택 LED와 OLED의 `READY` 표시를 유지합니다. 전환 중 다시 스위치를 바꾸면 마지막 위치를 따릅니다. 다른 기종에서는 PD 충전과 USB 호스트 동시 동작 및 사용할 AI 앱의 마이크 제어를 설치할 때 확인하세요.
+
+대화가 종료되거나 갤럭시 화면이 꺼지면 박스 전면 LED가 모두 꺼지고 OLED에 큰 `Sleep`이 표시됩니다. 펌웨어 2.0.4에서는 `Sleep` 상태로 약 1분간 박스 입력이 없으면 잠자는 얼굴과 `Z`가 움직입니다. 대기 버튼으로 다시 준비 상태에 들어갈 수 있습니다.
 
 ## 프로토타입 PCB
 
@@ -35,10 +41,16 @@ PCB r1.0은 30핀 ESP32-WROOM-32 DevKit을 두 줄의 암헤더에 끼우고, �
 
 ### 갤럭시 앱
 
-Windows PowerShell, JDK 17 이상, Android SDK Platform 36과 Build Tools 35.0.0을 사용합니다.
+Windows PowerShell, JDK 17 이상, Android SDK Platform 36과 Build Tools 35.0.0을 사용합니다. 구형 단일 앱 보드의 USB 복구 기능을 빌드하려면 최신 배포 APK에서 `assets/silvertalk-devkit-1.9.1.bin`을 추출합니다. APK가 있는 폴더에서 다음 명령을 실행합니다.
 
 ```powershell
-.\devkit-controller\android\Build-Android.ps1 -AndroidSdk 'C:\Android\Sdk'
+jar xf SilverTalk-DevKit-1.12.2.apk assets/silvertalk-devkit-1.9.1.bin
+```
+
+저장소 루트에서 추출한 파일의 경로를 지정해 앱을 빌드합니다.
+
+```powershell
+.\devkit-controller\android\Build-Android.ps1 -AndroidSdk 'C:\Android\Sdk' -FirmwareImage 'C:\SilverTalk\assets\silvertalk-devkit-1.9.1.bin'
 ```
 
 결과는 `devkit-controller/android/build/SilverTalk-DevKit-unsigned.apk`입니다. 새로 빌드한 APK는 본인 keystore로 서명할 수 있습니다. 배포 APK 위에 덮어 설치하려면 같은 서명이 필요하므로 일반 설치에는 GitHub Release의 서명된 APK를 사용하세요.
@@ -53,7 +65,7 @@ idf.py set-target esp32
 idf.py build
 ```
 
-앱 영역 업데이트 파일은 `build/silvertalk_controller.bin`입니다. 초기 설치에는 `idf.py -p COM20 flash` 또는 배포 ZIP의 통합 파일을 사용합니다. COM 번호는 PC에서 확인한 값으로 바꿉니다.
+앱 이미지는 `build/silvertalk_controller.bin`에 생성됩니다. 갤럭시 OTA에서 사용하려면 제작용 서명 키로 패키징해야 합니다. 배포 펌웨어를 설치할 때는 위의 PC 플래싱 안내나 갤럭시 OTA 안내를 따르세요.
 
 ## 제작 정보
 

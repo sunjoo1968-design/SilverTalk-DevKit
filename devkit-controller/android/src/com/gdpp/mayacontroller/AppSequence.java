@@ -19,6 +19,7 @@ final class AppSequence {
   int working(){return working;}
   int target(){return target;}
   boolean busy(){return phase!=Phase.NONE;}
+  boolean switchingService(){return busy()&&switching;}
   boolean stopping(){return phase==Phase.STOPPING;}
   boolean starting(){return phase==Phase.STARTING||(phase==Phase.TARGET&&resume);}
   boolean expire(long now){if(busy()&&now>=deadline){fail("대화 상태 확인 시간 초과 · 현재 앱을 확인하세요");return true;}return false;}

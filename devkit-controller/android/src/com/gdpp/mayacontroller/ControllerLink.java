@@ -3,6 +3,7 @@ package kr.silvertalk.devkit;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.hardware.usb.*;
+import android.net.Uri;
 import android.os.SystemClock;
 import com.hoho.android.usbserial.driver.Ch34xSerialDriver;
 import com.hoho.android.usbserial.driver.UsbSerialPort;
@@ -26,6 +27,8 @@ final class ControllerLink {
     void disconnected();
   }
   static final String SETTINGS="controller-link";
+  static final String FIRMWARE_ASSET="silvertalk-devkit-1.9.1.bin";
+  private static final String FIRMWARE_SHA256="a43a8618a6b3196dcb49e0b1659c9ce16924ac79776161d088dffeb5adcd97cc";
   static final int PORT=41726;
   private static final long USB_LINK_TIMEOUT_MS=550, WIFI_LINK_TIMEOUT_MS=1500;
   private final Listener listener;
@@ -37,6 +40,7 @@ final class ControllerLink {
   private volatile boolean connected;
   private volatile String transport="";
   private long boot=-1, clicks=-1, longPresses=-1, continuousPresses=-1;
+  private long deliveredWakeBoot=-1, deliveredWakeClick=-1;
   private int choice=0;
   private boolean released=false;
   private long lastAnswer=0, nextUsbOpen=0;
@@ -95,7 +99,7 @@ final class ControllerLink {
 
   void feedback(int selectedSlot,int led,int mode,int assignments) {
     String nonce=nonce(12);
-    String request="P "+nonce+" "+selectedSlot+" "+mode+" 4 "+VoiceService.slot(assignments,0)+" "+VoiceService.slot(assignments,1);
+    String request=pollRequest(nonce,selectedSlot,mode,assignments);
     try {
       openUsb();
       if (scanDeadline!=0 && SystemClock.elapsedRealtime()>scanDeadline) {
@@ -157,6 +161,118 @@ final class ControllerLink {
           settings.edit().putString("ip",found).apply();
         }
       } catch (Exception ignored) { }
+    }
+  }
+
+  private static String pollRequest(String nonce,int slot,int mode,int assignments){
+    return "P "+nonce+" "+slot+" "+mode+" 5 "+VoiceService.slot(assignments,0)+" "+VoiceService.slot(assignments,1);
+  }
+
+  String updateOverWifi(Context context,Uri file,java.util.function.Consumer<String> status) throws IOException {
+    String key=settings.getString("key","");
+    if(!key.matches("[0-9a-f]{32}"))throw new IOException("박스에 현재 Wi-Fi 설정을 먼저 등록하세요.");
+    OtaUpdate.Package update=null;
+    if(file!=null){
+      status.accept("업데이트 파일의 서명을 확인하는 중입니다.");
+      byte[] publicKey;
+      try(InputStream input=context.getAssets().open("ota_public_key.der")){
+        publicKey=OtaUpdate.readBounded(input,128);
+      }
+      try(InputStream input=context.getContentResolver().openInputStream(file)){
+        if(input==null)throw new IOException("선택한 업데이트 파일을 열 수 없습니다.");
+        update=OtaUpdate.load(input,publicKey);
+      }
+    }
+    status.accept("같은 Wi-Fi에서 등록된 박스를 찾는 중입니다.");
+    String host=settings.getString("ip","");
+    OtaUpdate initial=null;
+    for(int attempt=0;!host.isEmpty()&&initial==null&&attempt<2;attempt++){
+      try{initial=new OtaUpdate(host,key);}catch(IOException ignored){}
+    }
+    if(initial==null){
+      try{host=discover(key);}
+      catch(Exception ignored){host="";}
+      if(host.isEmpty())throw new IOException("등록된 박스를 찾지 못했습니다. 같은 Wi-Fi에 연결됐는지 확인하세요.");
+      try{initial=new OtaUpdate(host,key);}
+      catch(IOException error){throw new IOException("박스와 통신했지만 Wi-Fi OTA에 응답하지 않습니다. 첫 PC 전환을 확인하세요.",error);}
+      settings.edit().putString("ip",host).apply();
+    }
+    String previousSlot;
+    boolean acknowledged;
+    try(OtaUpdate session=initial){
+      if(update==null)return "Wi-Fi OTA 연결됨 · 펌웨어 "+session.version+" · "+session.slot;
+      previousSlot=session.slot;
+      acknowledged=session.upload(update,pct->status.accept("Wi-Fi로 펌웨어 전송 중 · "+pct+"%"),
+          ()->status.accept("박스가 펌웨어 기록과 검증을 마치기를 기다리는 중입니다."));
+    }
+    status.accept("새 펌웨어가 부팅되기를 기다리는 중입니다.");
+    long deadline=SystemClock.elapsedRealtime()+78000;
+    String observed="";
+    while(SystemClock.elapsedRealtime()<deadline){
+      SystemClock.sleep(1200);
+      try(OtaUpdate session=new OtaUpdate(host,key)){
+        observed=session.version;
+        if(update.version.equals(session.version)&&!previousSlot.equals(session.slot))
+          return "Wi-Fi OTA 완료 · "+session.version+" · "+session.slot+" 정상 부팅";
+      }catch(IOException ignored){}
+    }
+    throw new IOException((acknowledged?"":"박스의 기록 완료 응답을 받지 못했습니다. ")+
+        "새 버전의 부팅을 확인하지 못했습니다."+(observed.isEmpty()?"":" 현재 "+observed+"입니다."));
+  }
+
+  void updateFirmware(Context context,boolean write,int slot,int assignments,
+                      java.util.function.Consumer<String> status) throws IOException {
+    UsbDevice board=findBoard(usb);
+    if(board==null||!usb.hasPermission(board))
+      throw new IOException("BF414로 박스를 연결하고 박스 USB 사용을 허용하세요");
+    byte[] image=write?readFirmware(context):null;
+    nextUsbOpen=0;
+    openUsb();
+    if(!(port instanceof Ch34xSerialDriver.Ch340SerialPort))
+      throw new IOException("CH340 데이터 포트를 열지 못했습니다");
+    Ch34xSerialDriver.Ch340SerialPort ch340=(Ch34xSerialDriver.Ch340SerialPort)port;
+    disconnect();
+    serialLine.reset();
+    Esp32Rom rom=new Esp32Rom(new Esp32Rom.Serial(){
+      @Override public void lines(boolean dtr,boolean rts) throws IOException {ch340.setDtrRts(dtr,rts);}
+      @Override public void write(byte[] data) throws IOException {ch340.write(data,700);}
+      @Override public int read(byte[] data,int timeout) throws IOException {return ch340.read(data,timeout);}
+    });
+    try{
+      status.accept("ESP32 부트로더에 연결하는 중입니다");
+      rom.connect();
+      rom.checkBoard();
+      if(write)rom.install(image,pct->status.accept("펌웨어 기록 중 · "+pct+"%"),status);
+    }catch(IOException|RuntimeException failure){
+      try{rom.restart();}catch(IOException|RuntimeException resetError){failure.addSuppressed(resetError);}
+      closeUsb();
+      throw failure;
+    }
+    status.accept("ESP32를 재부팅하고 정상 연결을 확인하는 중입니다");
+    rom.restart();
+    long deadline=SystemClock.elapsedRealtime()+7500;
+    do{
+      String nonce=nonce(12);
+      String reply=usbExchange(pollRequest(nonce,slot,0,assignments),"S "+nonce+" ",null,175);
+      if(reply!=null&&accept(reply,nonce,"USB"))return;
+    }while(SystemClock.elapsedRealtime()<deadline);
+    closeUsb();
+    throw new IOException("부트로더 작업 후 ESP32 정상 통신을 확인하지 못했습니다");
+  }
+
+  private static byte[] readFirmware(Context context) throws IOException {
+    try(InputStream input=context.getAssets().open(FIRMWARE_ASSET)){
+      ByteArrayOutputStream output=new ByteArrayOutputStream();
+      byte[] buffer=new byte[8192];
+      int count;
+      while((count=input.read(buffer))!=-1){
+        if(output.size()+count>Esp32Rom.APP_LIMIT)throw new IOException("펌웨어가 앱 영역 크기를 초과합니다");
+        output.write(buffer,0,count);
+      }
+      byte[] data=output.toByteArray();
+      if(!FIRMWARE_SHA256.equals(Esp32Rom.hex(Esp32Rom.hash("SHA-256",data))))
+        throw new IOException("앱에 포함된 1.9.1 펌웨어의 무결성을 확인하지 못했습니다");
+      return data;
     }
   }
 
@@ -258,13 +374,15 @@ final class ControllerLink {
 
   private boolean accept(String response,String nonce,String path) {
     String[] fields=response.split(" ");
-    if ((fields.length<6 || fields.length>8) || !fields[0].equals("S") || !fields[1].equals(nonce)) return false;
+    if ((fields.length<6 || fields.length>9) || !fields[0].equals("S") || !fields[1].equals(nonce)) return false;
     try {
       long id=Long.parseLong(fields[2]), count=Long.parseLong(fields[3]);
       int nextChoice=Integer.parseInt(fields[4]), held=Integer.parseInt(fields[5]);
       long longCount=fields.length>=7?Long.parseLong(fields[6]):-1;
-      long continuousCount=fields.length==8?Long.parseLong(fields[7]):-1;
+      long continuousCount=fields.length>=8?Long.parseLong(fields[7]):-1;
+      long wakeClick=fields.length==9?Long.parseLong(fields[8]):0;
       if (id<0 || count<0 || nextChoice<1 || nextChoice>2 || held<0 || held>1) return false;
+      if (wakeClick<0 || wakeClick>0xffffffffL) return false;
       boolean fresh=boot!=id || !connected || !transport.equals(path);
       if (fresh) { listener.disconnected(); released=false; }
       boot=id;
@@ -275,7 +393,12 @@ final class ControllerLink {
       listener.pttReady();
       if (choice!=nextChoice) listener.press(nextChoice-1);
       choice=nextChoice;
-      if (!fresh && count==((clicks+1)&0xffffffffL)) listener.press(2);
+      if(wakeClick!=0&&(id!=deliveredWakeBoot||wakeClick!=deliveredWakeClick)){
+        deliveredWakeBoot=id;
+        deliveredWakeClick=wakeClick;
+        listener.press(2);
+      }else if(!fresh&&count==((clicks+1)&0xffffffffL)&&
+          (id!=deliveredWakeBoot||count!=deliveredWakeClick))listener.press(2);
       if (!fresh && longPresses>=0 && longCount==((longPresses+1)&0xffffffffL)) listener.longPress();
       clicks=count;
       longPresses=longCount;
@@ -302,7 +425,7 @@ final class ControllerLink {
   void close(){closeUsb();disconnect();}
 
   private String nonce(int size){byte[] bytes=new byte[size];random.nextBytes(bytes);return hex(bytes);}
-  private static String signature(String message,String key) throws Exception {
+  static String signature(String message,String key) throws java.security.GeneralSecurityException {
     Mac mac=Mac.getInstance("HmacSHA256");
     mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.US_ASCII),"HmacSHA256"));
     return hex(mac.doFinal(message.getBytes(StandardCharsets.US_ASCII)));

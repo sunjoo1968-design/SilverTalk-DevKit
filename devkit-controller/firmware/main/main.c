@@ -8,6 +8,8 @@
 #include "driver/uart.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
+#include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_netif.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -17,28 +19,117 @@
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "ota.h"
 
 static i2c_master_dev_handle_t oled;
-static const char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ .:-";
+static const uint32_t setup_display_ms=60000;
+static char oled_footer[23];
+static const char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ .:-lep";
 static const uint8_t glyph[][5] = {
 {62,81,73,69,62},{0,66,127,64,0},{66,97,81,73,70},{33,65,69,75,49},{24,20,18,127,16},{39,69,69,69,57},{60,74,73,73,48},{1,113,9,5,3},{54,73,73,73,54},{6,73,73,41,30},
 {126,17,17,17,126},{127,73,73,73,54},{62,65,65,65,34},{127,65,65,34,28},{127,73,73,73,65},{127,9,9,9,1},{62,65,73,73,122},{127,8,8,8,127},{0,65,127,65,0},{32,64,65,63,1},{127,8,20,34,65},{127,64,64,64,64},{127,2,12,2,127},{127,4,8,16,127},{62,65,65,65,62},{127,9,9,9,6},{62,65,81,33,94},{127,9,25,41,70},{70,73,73,73,49},{1,1,127,1,1},{63,64,64,64,63},{31,32,64,32,31},{63,64,56,64,63},{99,20,8,20,99},{7,8,112,8,7},{97,81,73,69,67},
-{0},{0,96,96,0,0},{0,54,54,0,0},{8,8,8,8,8}
+{0},{0,96,96,0,0},{0,54,54,0,0},{8,8,8,8,8},{0,0,0x3f,0x40,0},{0x38,0x54,0x54,0x54,0x18},{0xfc,0x24,0x24,0x24,0x18}
 };
 
-static void row(unsigned page, const char *label, unsigned bar) {
-    if (!oled) return;
-    uint8_t address[] = {0, 0x21,0,127,0x22,page,page};
+static bool write_oled_page(unsigned page, const uint8_t data[129]) {
+    if (!oled) return true;
+    const uint8_t address[]={0,0x21,0,127,0x22,page,page};
+    return i2c_master_transmit(oled,address,sizeof(address),100)==ESP_OK &&
+        i2c_master_transmit(oled,data,129,100)==ESP_OK;
+}
+
+static bool row(unsigned page, const char *label) {
     uint8_t data[129] = {0x40};
     for (unsigned i=0; label[i] && i<21; i++) {
         const char *ch=strchr(alphabet,label[i]);
         if(ch) memcpy(data+1+i*6,glyph[ch-alphabet],5);
     }
-    if(bar) memset(data+1,0x7e,bar);
-    if(i2c_master_transmit(oled,address,sizeof(address),100)==ESP_OK)
-        i2c_master_transmit(oled,data,sizeof(data),100);
+    return write_oled_page(page,data);
 }
 
+static bool oled_on(void) {
+    if (!oled) return true;
+    const uint8_t command[]={0,0xaf};
+    return i2c_master_transmit(oled,command,sizeof(command),100)==ESP_OK;
+}
+
+static bool draw_banner(const char *text,const char *caption) {
+    enum { SCALE=4, GLYPH_WIDTH=sizeof(glyph[0]) };
+    unsigned letters=strnlen(text,5);
+    unsigned x=(128-(letters*(GLYPH_WIDTH+1)-1)*SCALE)/2;
+    // Each of the four text pages contains two original rows scaled fourfold.
+    for (unsigned page=0;page<6;++page) {
+        uint8_t data[129]={0x40};
+        if (page>=2 && page<6) {
+            unsigned shift=(page-2)*2;
+            for (unsigned letter=0;letter<letters;++letter) {
+                const char *ch=strchr(alphabet,text[letter]);
+                if (!ch) continue;
+                for (unsigned column=0;column<GLYPH_WIDTH;++column) {
+                    unsigned bits=glyph[ch-alphabet][column]>>shift;
+                    uint8_t pixels=(bits&1?0x0f:0)|(bits&2?0xf0:0);
+                    memset(data+1+x+(letter*(GLYPH_WIDTH+1)+column)*SCALE,pixels,SCALE);
+                }
+            }
+        }
+        if (!write_oled_page(page,data)) return false;
+    }
+    return row(6,caption)&&row(7,oled_footer);
+}
+
+enum { SLEEP_FIRST_PAGE=2, SLEEP_PAGE_COUNT=6, SLEEP_FRAMES=8 };
+
+static void sleep_pixel(uint8_t pages[SLEEP_PAGE_COUNT][129],unsigned x,unsigned y) {
+    pages[y/8-SLEEP_FIRST_PAGE][x+1]|=1U<<(y%8);
+}
+
+static void sleep_glyph(uint8_t pages[SLEEP_PAGE_COUNT][129],unsigned x,unsigned y,char letter) {
+    const char *ch=strchr(alphabet,letter);
+    if (!ch) return;
+    for (unsigned column=0;column<sizeof(glyph[0]);++column) {
+        unsigned bits=glyph[ch-alphabet][column];
+        for (unsigned line=0;line<7;++line) {
+            if (bits&(1U<<line)) sleep_pixel(pages,x+column,y+line);
+        }
+    }
+}
+
+static bool draw_sleep_animation(unsigned frame) {
+    // Rounded face, closed eyes and a small open mouth.
+    static const uint16_t face[]={
+        0x07e0,0x1818,0x2004,0x4002,0x8001,0x9249,
+        0x8c31,0x8001,0x4182,0x2004,0x1818,0x07e0
+    };
+    static const uint8_t drift_x[SLEEP_FRAMES]={0,3,6,9,12,9,6,3};
+    static const uint8_t drift_y[SLEEP_FRAMES]={2,4,6,8,6,4,2,0};
+    uint8_t pages[SLEEP_PAGE_COUNT][129]={0};
+    unsigned left=44+drift_x[frame], top=18+drift_y[frame];
+    for (unsigned y=0;y<sizeof(face)/sizeof(face[0]);++y) {
+        for (unsigned x=0;x<16;++x) {
+            if (!(face[y]&(1U<<x))) continue;
+            sleep_pixel(pages,left+2*x,top+2*y);
+            sleep_pixel(pages,left+2*x+1,top+2*y);
+            sleep_pixel(pages,left+2*x,top+2*y+1);
+            sleep_pixel(pages,left+2*x+1,top+2*y+1);
+        }
+    }
+    unsigned rise=2*(frame%4);
+    sleep_glyph(pages,left+35+rise,22-rise,'Z');
+
+    // Shift the creator/version too, so the footer doesn't stay in fixed pixels.
+    unsigned letters=strnlen(oled_footer,21);
+    unsigned max_left=128-6*letters;
+    unsigned footer_x=4+2*drift_x[frame];
+    if (footer_x>max_left) footer_x=max_left;
+    for (unsigned i=0;i<letters;++i)
+        sleep_glyph(pages,footer_x+6*i,50+(frame%4)*2,oled_footer[i]);
+
+    for (unsigned page=0;page<SLEEP_PAGE_COUNT;++page) {
+        pages[page][0]=0x40;
+        if (!write_oled_page(SLEEP_FIRST_PAGE+page,pages[page])) return false;
+    }
+    return true;
+}
 
 static void init_oled(void) {
     i2c_master_bus_handle_t bus;
@@ -48,11 +139,10 @@ static void init_oled(void) {
     if(i2c_master_probe(bus,0x3c,100)==ESP_OK) {
         i2c_device_config_t dev={.dev_addr_length=I2C_ADDR_BIT_LEN_7,.device_address=0x3c,.scl_speed_hz=100000};
         ESP_ERROR_CHECK(i2c_master_bus_add_device(bus,&dev,&oled));
-        const uint8_t init[]={0,0xae,0xd5,0x80,0xa8,63,0xd3,0,0x40,0x8d,0x14,0x20,0,0xa1,0xc8,0xda,0x12,0x81,0x7f,0xd9,0xf1,0xdb,0x40,0xa4,0xa6,0xaf};
+        const uint8_t init[]={0,0xae,0xd5,0x80,0xa8,63,0xd3,0,0x40,0x8d,0x14,0x20,0,0xa1,0xc8,0xda,0x12,0x81,0x7f,0xd9,0xf1,0xdb,0x40,0xa4,0xa6};
         ESP_ERROR_CHECK(i2c_master_transmit(oled,init,sizeof(init),100));
-        for(unsigned p=0;p<8;p++) row(p,"",0);
-        row(0,"SILVERTALK",0);
-        row(7,"SUNJOOAN V1.8",0);
+        snprintf(oled_footer,sizeof(oled_footer),"SUNJOOAN V%.12s",esp_app_get_description()->version);
+        row(7,oled_footer);
         puts("OLED 0x3C OK");
     } else puts("OLED 0x3C NOT FOUND");
 
@@ -64,12 +154,20 @@ static void init_oled(void) {
 static esp_netif_t *station;
 static unsigned boot_id;
 static atomic_uint clicks, long_presses, continuous_presses, selection, talk, mode, usb_seen, wifi_seen;
+static atomic_uint early_wake_click, early_wake_at;
 static char wifi_key[33];
 static atomic_uint slot_services=(2U<<4)|1U;
 static bool reconnect_wifi;
+static RTC_NOINIT_ATTR uint32_t wifi_setup_cookie;
+#define WIFI_SETUP_COOKIE 0x53494c56
 
 static bool recent(unsigned at) {
     return at && (unsigned)(xTaskGetTickCount() - at) < pdMS_TO_TICKS(1600);
+}
+
+static bool controller_idle(void) {
+    return atomic_load(&mode)==0 ||
+        (!recent(atomic_load(&usb_seen)) && !recent(atomic_load(&wifi_seen)));
 }
 
 static void mac(const char *message, char output[65]) {
@@ -179,6 +277,12 @@ static void respond(char *request, char *response, bool usb) {
         size_t used=strlen(response);
         snprintf(response+used,LINE_SIZE-used," %u",atomic_load(&continuous_presses));
     }
+    if (protocol>=5) {
+        unsigned at=atomic_load(&early_wake_at);
+        unsigned wake=at && xTaskGetTickCount()-at<pdMS_TO_TICKS(6500)?atomic_load(&early_wake_click):0;
+        size_t used=strlen(response);
+        snprintf(response+used,LINE_SIZE-used," %u",wake);
+    }
     if (!usb) {
         char signature[65];
         mac(response,signature);
@@ -286,29 +390,69 @@ void app_main(void) {
         history[i]=stable[i]?15:0;
     }
     atomic_store(&selection,stable[0]?1:2);
+    silvertalk_ota_start(wifi_key,controller_idle);
     char request[LINE_SIZE]={0}, response[LINE_SIZE];
     size_t used=0;
-    unsigned refresh=0;
+    TickType_t last_display_refresh=0;
+    TickType_t setup_display_started=xTaskGetTickCount();
+    enum { VIEW_UNDRAWN, VIEW_STATUS, VIEW_SLEEP, VIEW_SLEEP_ANIMATION, VIEW_READY, VIEW_MUTED,
+        VIEW_TALK, VIEW_LIVE } drawn=VIEW_UNDRAWN;
+    TickType_t sleep_idle_since=setup_display_started, sleep_frame_at=0;
+    unsigned sleep_frame=0;
+    bool sleep_animation=false;
+    bool linked_once=false;
     unsigned previous_display=0;
+    // The Wi-Fi configuration command restarts the box so the caregiver can read its IP.
+    bool setup_requested=esp_reset_reason()==ESP_RST_SW && wifi_setup_cookie==WIFI_SETUP_COOKIE;
+    wifi_setup_cookie=0;
     TickType_t control_pressed_at=0;
     bool control_held=false;
+    bool early_wake_sent=false;
+    bool wake_hint=false;
+    bool starting_call=false, muted_hint=false, voice_banner_shown=false;
+    TickType_t call_started=0, muted_since=0;
+    unsigned previous_led_mode=0;
+    TickType_t led_mode_started=0;
     for (;;) {
+        bool input_changed=false;
         for (unsigned i=0;i<BUTTON_COUNT;++i) {
             history[i]=((history[i]<<1)|gpio_get_level(pins[i]))&15;
             if (history[i]!=0 && history[i]!=15) continue;
             unsigned level=history[i]==15;
             if (level==stable[i]) continue;
             stable[i]=level;
+            input_changed=true;
             if (i==SERVICE_PIN) atomic_store(&selection,level?1:2);
             if (i==STANDBY_PIN) {
                 if (!level) {
                     control_pressed_at=xTaskGetTickCount();
                     control_held=true;
+                    early_wake_sent=controller_idle();
+                    if (!early_wake_sent && atomic_load(&mode)==4) {
+                        starting_call=true;
+                        call_started=control_pressed_at;
+                    }
+                    if (early_wake_sent) {
+                        unsigned click=atomic_fetch_add(&clicks,1)+1;
+                        if (!click) click=atomic_fetch_add(&clicks,1)+1;
+                        atomic_store(&early_wake_click,click);
+                        atomic_store(&early_wake_at,control_pressed_at);
+                        wake_hint=true;
+                        if (!recent(atomic_load(&usb_seen)) && !recent(atomic_load(&wifi_seen))) {
+                            setup_display_started=control_pressed_at;
+                            setup_requested=true;
+                        }
+                    }
                 } else if (control_held) {
-                    if (xTaskGetTickCount()-control_pressed_at>=pdMS_TO_TICKS(3000))
+                    if (!early_wake_sent && xTaskGetTickCount()-control_pressed_at>=pdMS_TO_TICKS(3000))
                         atomic_fetch_add(&long_presses,1);
-                    else
+                    else if (!early_wake_sent) {
                         atomic_fetch_add(&clicks,1);
+                        if (!recent(atomic_load(&usb_seen)) && !recent(atomic_load(&wifi_seen))) {
+                            setup_display_started=xTaskGetTickCount();
+                            setup_requested=true;
+                        }
+                    }
                     control_held=false;
                 }
             }
@@ -317,7 +461,7 @@ void app_main(void) {
         }
         if (control_held && xTaskGetTickCount()-control_pressed_at>=pdMS_TO_TICKS(3000)) {
             control_held=false;
-            atomic_fetch_add(&long_presses,1);
+            if (!early_wake_sent) atomic_fetch_add(&long_presses,1);
         }
         uint8_t byte;
         while (uart_read_bytes(UART_NUM_0,&byte,1,0)==1) {
@@ -331,6 +475,7 @@ void app_main(void) {
                     uart_write_bytes(UART_NUM_0,"\n",1);
                     if (!strcmp(response,"OK REBOOT")) {
                         uart_wait_tx_done(UART_NUM_0,pdMS_TO_TICKS(200));
+                        wifi_setup_cookie=WIFI_SETUP_COOKIE;
                         esp_restart();
                     }
                 }
@@ -341,33 +486,99 @@ void app_main(void) {
         bool wired=recent(atomic_load(&usb_seen)), wireless=recent(atomic_load(&wifi_seen));
         unsigned state=atomic_load(&mode);
         bool linked=wired||wireless;
-        bool flash_fast=(xTaskGetTickCount()/pdMS_TO_TICKS(225))&1;
-        gpio_set_level(GPIO_NUM_19,linked&&(state==5||(state==3&&flash_fast)));
-        gpio_set_level(GPIO_NUM_13,linked&&state==5);
-        gpio_set_level(GPIO_NUM_26,linked&&(state==2||state==3||state==5||(state==4&&((xTaskGetTickCount()/pdMS_TO_TICKS(400))&1))));
-        gpio_set_level(GPIO_NUM_27,atomic_load(&selection)==1);
-        gpio_set_level(GPIO_NUM_32,atomic_load(&selection)==2);
-        if (++refresh==20) {
-            refresh=0;
+        TickType_t now=xTaskGetTickCount();
+        bool active=linked&&state!=0;
+        bool ptt_open=active&&state==3&&!stable[PTT_PIN];
+        bool continuous_open=active&&state==5;
+        if (ptt_open || continuous_open) voice_banner_shown=true;
+        else if (!active || state==4) voice_banner_shown=false;
+        if (starting_call && now-call_started>=pdMS_TO_TICKS(10000)) starting_call=false;
+        if ((starting_call || voice_banner_shown) && active && state==2) {
+            starting_call=false;
+            voice_banner_shown=false;
+            muted_hint=true;
+            muted_since=now;
+        }
+        if (muted_hint && (!active || state!=2 || now-muted_since>=pdMS_TO_TICKS(2700)))
+            muted_hint=false;
+        bool preparing=(active&&state==4)||(starting_call&&!active);
+        if (active || now-atomic_load(&early_wake_at)>=pdMS_TO_TICKS(6500)) wake_hint=false;
+        if (state!=previous_led_mode) {
+            previous_led_mode=state;
+            led_mode_started=now;
+        }
+        if (linked) linked_once=true;
+        if (active) setup_requested=false;
+        bool show_setup=(!linked_once||setup_requested) &&
+            now-setup_display_started<pdMS_TO_TICKS(setup_display_ms);
+        bool show_status=active||show_setup||wake_hint||starting_call;
+        if (show_status || input_changed) {
+            sleep_idle_since=now;
+            sleep_animation=false;
+        } else if (now-sleep_idle_since>=pdMS_TO_TICKS(60000)) {
+            sleep_animation=true;
+        }
+        bool flash_fast=((now-led_mode_started)/pdMS_TO_TICKS(225)&1)==0;
+        bool wake_flash=wake_hint&&((now-atomic_load(&early_wake_at))/pdMS_TO_TICKS(400)&1)==0;
+        bool ready_flash=preparing&&(!stable[STANDBY_PIN]||
+            ((now-(starting_call?call_started:led_mode_started))/pdMS_TO_TICKS(400)&1)==0);
+        unsigned slot=atomic_load(&selection);
+        gpio_set_level(GPIO_NUM_19,active&&(state==5||(state==3&&flash_fast)));
+        gpio_set_level(GPIO_NUM_13,active&&state==5);
+        bool show_selection=active||wake_hint||starting_call;
+        gpio_set_level(GPIO_NUM_26,wake_flash||ready_flash||(active&&state!=4));
+        gpio_set_level(GPIO_NUM_27,show_selection&&slot==1);
+        gpio_set_level(GPIO_NUM_32,show_selection&&slot==2);
+        int view=VIEW_STATUS;
+        if (!show_status) view=sleep_animation?VIEW_SLEEP_ANIMATION:VIEW_SLEEP;
+        else if (preparing) view=VIEW_READY;
+        else if (continuous_open) view=VIEW_LIVE;
+        else if (ptt_open) view=VIEW_TALK;
+        else if (muted_hint) view=VIEW_MUTED;
+
+        if (view==VIEW_SLEEP_ANIMATION) {
+            if (drawn!=view || now-sleep_frame_at>=pdMS_TO_TICKS(1500)) {
+                sleep_frame=drawn==view?(sleep_frame+1)%SLEEP_FRAMES:0;
+                sleep_frame_at=now;
+                bool ok=draw_sleep_animation(sleep_frame)&&(drawn!=VIEW_UNDRAWN||oled_on());
+                drawn=ok?view:VIEW_UNDRAWN;
+            }
+        } else if (view!=VIEW_STATUS) {
+            if (drawn!=view) {
+                static const char *const title[]={
+                    [VIEW_SLEEP]="Sleep", [VIEW_READY]="READY", [VIEW_MUTED]="MUTED",
+                    [VIEW_TALK]="TALK", [VIEW_LIVE]="LIVE"
+                };
+                static const char *const caption[]={
+                    [VIEW_SLEEP]="", [VIEW_READY]="", [VIEW_MUTED]="    PRESS TO TALK",
+                    [VIEW_TALK]="        MIC ON", [VIEW_LIVE]="     CONTINUOUS"
+                };
+                bool ok=draw_banner(title[view],caption[view])&&(drawn!=VIEW_UNDRAWN||oled_on());
+                drawn=ok?view:VIEW_UNDRAWN;
+            }
+        } else if (drawn!=VIEW_STATUS || now-last_display_refresh>=pdMS_TO_TICKS(200)) {
+            last_display_refresh=now;
             esp_netif_ip_info_t ip={0};
             esp_netif_get_ip_info(station,&ip);
             char address[24]="NO WIFI IP";
             if (ip.ip.addr) snprintf(address,sizeof(address),IPSTR,IP2STR(&ip.ip));
             static const char *services[]={"","SESAME","GEMINI LIVE","CHATGPT","PI"};
-            unsigned pair=atomic_load(&slot_services), slot=atomic_load(&selection);
+            unsigned pair=atomic_load(&slot_services);
             unsigned service=slot==1?pair&15:(pair>>4)&15;
             char title[24];
             snprintf(title,sizeof(title),"%c %s",slot==1?'A':'B',services[service]);
-            row(2,title,0);
+            bool ok=drawn==VIEW_STATUS ||
+                (row(0,"SILVERTALK")&&row(1,"")&&row(6,"")&&row(7,oled_footer));
             unsigned display=(slot<<4)|service;
             if (display!=previous_display) {
                 printf("OLED SERVICE %s\n",title);
                 previous_display=display;
             }
-            row(3,wired?"USB CONNECTED":wireless?"WIFI CONNECTED":"PHONE WAIT",0);
-            row(4,address,0);
             const char *states[]={"STANDBY","CALL","MIC MUTED","MIC OPEN","READY","MIC ON CONTINUOUS"};
-            row(5,wired||wireless?states[atomic_load(&mode)]:"CHECK PHONE",0);
+            ok=ok&&row(2,title)&&row(3,wired?"USB CONNECTED":wireless?"WIFI CONNECTED":"PHONE WAIT")&&
+                row(4,address)&&row(5,active?states[state]:wake_hint?"WAKING PHONE":"SETUP STATUS")&&
+                (drawn!=VIEW_UNDRAWN||oled_on());
+            drawn=ok?VIEW_STATUS:VIEW_UNDRAWN;
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }

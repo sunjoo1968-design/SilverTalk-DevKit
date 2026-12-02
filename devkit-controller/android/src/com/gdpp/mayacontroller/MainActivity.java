@@ -3,10 +3,12 @@ package kr.silvertalk.devkit;
 import android.app.*;
 import android.content.*;
 import android.hardware.usb.*;
+import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.*;
 import java.util.Locale;
 
@@ -18,6 +20,8 @@ public final class MainActivity extends Activity {
   private LinearLayout wifiNetworks;
   private java.util.List<String> displayedNetworks=java.util.Collections.emptyList();
   private LinearLayout setup;
+  private TextView firmwareStatus;
+  private Button firmwareProbe, firmwareInstall, otaCheck, otaFile;
   private boolean setupOpen;
   private android.content.SharedPreferences prefs(){return getSharedPreferences(ControllerLink.SETTINGS,0);}
   private String digest(String value){
@@ -55,7 +59,7 @@ public final class MainActivity extends Activity {
     page.setOrientation(LinearLayout.VERTICAL);
     page.setPadding(24,24,24,24);
     text(page,"SilverTalk 박스 설정",28);
-    text(page,"SunjooAn · 1.10",15);
+    text(page,"SunjooAn · "+ReleaseVersion.NAME,15);
     status=text(page,"",18);
     LinearLayout home=page;
     button(home,"보호자 설정",()->{
@@ -85,6 +89,23 @@ public final class MainActivity extends Activity {
     button(page,"접근성 설정 열기",()->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
     text(page,"PD 허브에 충전기와 박스를 꽂고 USB 연결을 허용하세요.",16);
     button(page,"박스 USB 연결 허용",this::allowUsb);
+    text(page,"ESP32 Wi-Fi 업데이트",22);
+    text(page,"PC에서 OTA용 펌웨어로 한 번 전환한 박스와 갤럭시를 같은 Wi-Fi에 연결하세요.",15);
+    firmwareStatus=text(page,"박스의 OTA 연결을 먼저 확인하세요.",16);
+    otaCheck=button(page,"박스 OTA 연결 확인",()->startOta(null));
+    otaFile=button(page,"서명된 OTA ZIP 선택",()->{
+      Intent open=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+          .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      startActivityForResult(open,680);
+    });
+    text(page,"USB 유지보수 · 이전 펌웨어",20);
+    text(page,"BF414와 충전기를 연결한 상태에서 대화를 끝낸 뒤 먼저 부트로더를 확인하세요.",15);
+    firmwareProbe=button(page,"부트로더 확인 · 읽기 전용",()->updateEsp32(false));
+    firmwareInstall=button(page,"펌웨어 1.9.1 설치",()->new AlertDialog.Builder(this)
+        .setTitle("ESP32에 1.9.1 설치")
+        .setMessage("기존 Wi-Fi 설정을 유지합니다. 완료될 때까지 BF414와 전원 케이블을 빼지 마세요.")
+        .setNegativeButton("취소",null).setPositiveButton("설치",(dialog,which)->updateEsp32(true)).show());
+    firmwareInstall.setEnabled(false);
 
     button(page,"절전 설정 열기",()->startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
     text(page,"Wi-Fi 예비 연결",22);
@@ -208,6 +229,46 @@ public final class MainActivity extends Activity {
     manager.requestPermission(board,result);
   }
 
+  private void updateEsp32(boolean write) {
+    SesameControlService service=SesameControlService.current;
+    if(service==null){message("접근성 설정에서 SilverTalk 박스 연결을 켜 주세요.");return;}
+    try{
+      service.updateEsp32(write);
+      showFirmwareStatus(service);
+    }catch(IllegalStateException error){message(error.getMessage());}
+  }
+
+  private void startOta(Uri uri){
+    SesameControlService service=SesameControlService.current;
+    if(service==null){message("접근성 설정에서 SilverTalk 박스 연결을 켜 주세요.");return;}
+    try{
+      service.updateOta(uri);
+      showFirmwareStatus(service);
+    }catch(IllegalStateException error){message(error.getMessage());}
+  }
+
+  @Override protected void onActivityResult(int request,int result,Intent data){
+    super.onActivityResult(request,result,data);
+    if(request!=680||result!=RESULT_OK||data==null||!setupOpen)return;
+    Uri file=data.getData();
+    if(file==null)return;
+    new AlertDialog.Builder(this).setTitle("Wi-Fi로 펌웨어 업데이트")
+        .setMessage("통화를 끝내고 박스 전원을 연결해 두세요. 파일 서명을 확인한 뒤 기록합니다.")
+        .setNegativeButton("취소",null).setPositiveButton("업데이트",(dialog,which)->startOta(file)).show();
+  }
+
+  private void showFirmwareStatus(SesameControlService service) {
+    boolean busy=service!=null&&service.firmwareBusy();
+    firmwareStatus.setText(service==null?"박스 연결 서비스를 먼저 켜 주세요.":service.firmwareStatus());
+    firmwareProbe.setEnabled(service!=null&&!busy);
+    firmwareInstall.setEnabled(service!=null&&!busy&&service.bootloaderChecked());
+    otaCheck.setEnabled(service!=null&&!busy);
+    otaFile.setEnabled(service!=null&&!busy);
+    int flag=WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+    if(busy)getWindow().addFlags(flag);
+    else getWindow().clearFlags(flag);
+  }
+
   private void saveIp(){
     String host=address.getText().toString().trim();
     String[] parts=host.split("\\.",-1);
@@ -280,12 +341,13 @@ public final class MainActivity extends Activity {
     return field;
   }
 
-  private void button(LinearLayout page,String label,Runnable action){
+  private Button button(LinearLayout page,String label,Runnable action){
     Button button=new Button(this);
     button.setText(label);
     button.setMinHeight((int)(48*getResources().getDisplayMetrics().density));
     button.setOnClickListener(view->action.run());
     page.addView(button);
+    return button;
   }
 
   private void message(String text){
@@ -301,6 +363,7 @@ public final class MainActivity extends Activity {
         status.setText(service.summary()+"\n"+service.configurationStatus());
         if(setupOpen){wifiScan.setText(service.wifiScanStatus());showNetworks(service.accessPoints());}
       }
+      showFirmwareStatus(service);
       handler.postDelayed(this,450);
     }
   };

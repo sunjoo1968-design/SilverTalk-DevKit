@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-set(PROJECT_VER "1.8")
+set(SILVERTALK_FIRMWARE_VERSION "2.0.4" CACHE STRING "SilverTalk firmware version")
+set(PROJECT_VER "${SILVERTALK_FIRMWARE_VERSION}")
 project(silvertalk_controller)
 
 

@@ -336,6 +336,13 @@ public class Ch34xSerialDriver implements UsbSerialDriver {
             setControlLines();
         }
 
+        /** Set both signals in one USB transaction for the ESP32 auto-reset circuit. */
+        public void setDtrRts(boolean dtr, boolean rts) throws IOException {
+            this.dtr = dtr;
+            this.rts = rts;
+            setControlLines();
+        }
+
         @Override
         public EnumSet<ControlLine> getControlLines() throws IOException {
             int status = getStatus();

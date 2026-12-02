@@ -1,10 +1,12 @@
 # SilverTalk DevKit 캐리어 PCB r1.0
 
-제작자 SunjooAn · 갤럭시 앱 1.10 · ESP32 DevKit 펌웨어 1.8
+제작자 SunjooAn · 캐리어 PCB r1.0 · ESP32 DevKit 펌웨어 2.0.4
 
 SilverTalk의 패널 부품을 배선 하네스로 꽂고, ESP32 DevKit을 교체할 수 있는 2층 캐리어입니다. 대상은 ESP32-WROOM-32 USB-C DevKit 중 **양쪽 15핀, 한 줄 피치 2.54 mm, 두 줄 중심 간격 25.00 mm**인 보드입니다.
 
 ![PCB 앞면에서 본 ESP32 소켓과 패널 커넥터](PCB-앞면.png)
+
+[앞면 동박 배선](PCB-동박-앞면.png) · [뒷면 동박 배선과 GND·전원 확인](PCB-동박-뒷면.png)
 
 ## 주문 전 맞춤 확인
 
@@ -92,7 +94,7 @@ AWG 26 연선에 암 단자를 압착하고 하우징에 끼웁니다. J8은 **1
 1. 전원을 분리한 상태에서 암헤더, 저항, JST 헤더를 납땜하고 3V3와 GND 사이 단락 여부를 확인합니다.
 2. 안테나가 위쪽 홈을 향하고 USB-C가 아래쪽 홈을 향하도록 DevKit을 끼웁니다. 안테나 위·뒤에 금속 스페이서, 전선 뭉치, 금속 케이스가 가까이 오지 않도록 배치합니다. [Espressif ESP32 안테나 배치 가이드](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32/pcb-layout-design.html)
 3. 각 커넥터에 패널 부품을 꽂고 DevKit 자체 USB-C로 전원을 공급합니다. 유선 제어에는 DevKit USB-C를 기존 갤럭시 PD 허브에 연결합니다.
-4. OLED 표시, A/B 전환, 대기 버튼, PTT, 연속 대화 버튼과 해당 LED를 차례로 확인합니다. 펌웨어는 기존 1.8을 그대로 사용합니다. [펌웨어 플래싱 안내](펌웨어-플래싱.md)
+4. OLED 표시, A/B 전환, 대기 버튼, PTT, 연속 대화 버튼과 해당 LED를 차례로 확인합니다. [펌웨어 플래싱 안내](펌웨어-플래싱.md)
 
 ## 설계 검증
 

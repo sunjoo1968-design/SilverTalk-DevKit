@@ -40,6 +40,8 @@ public final class SesameControlService extends AccessibilityService {
   private UiLane uiLane;
   private ResilientLoop heartbeat;
   private volatile long ioTicks=0,receivedInputs=0;
+  private boolean firmwareBusy, bootloaderChecked;
+  private volatile String firmwareStatus="박스의 OTA 연결을 먼저 확인하세요.";
   private long jobStartedAt=0,observerMillis=0,inputLagMillis=0;
   private boolean actionPending=false,quotaDismissAttempted=false,geminiRejected=false;
   private static final class Feedback {
@@ -240,12 +242,13 @@ public final class SesameControlService extends AccessibilityService {
         ready=false;
         ptt.switchCall();
         inputGeneration++;
+        updateFeedback();
         requestScan();
       }
       return;
     }
 
-    if(waking||sequence.busy()||now-lastControl<420)return;
+    if(waking||sequence.busy()||now-lastControl<180)return;
     lastControl=now;
     if(!ready && !(callArmed && wasActive)){
       enterReady();
@@ -302,6 +305,7 @@ public final class SesameControlService extends AccessibilityService {
       if(oldCall){
         prepareAfterSwitch=true;
         sequence.selectForReady(service,SystemClock.uptimeMillis());
+        updateFeedback();
         requestScan();
         return;
       }
@@ -343,6 +347,50 @@ public final class SesameControlService extends AccessibilityService {
     link.configure(ssid,password);
   }
   boolean hasUsb(){ControllerLink link=midi;return link!=null && link.hasUsb();}
+  boolean firmwareBusy(){return firmwareBusy;}
+  boolean bootloaderChecked(){return bootloaderChecked;}
+  String firmwareStatus(){return firmwareStatus;}
+  void updateEsp32(boolean write){
+    if(write&&!bootloaderChecked)throw new IllegalStateException("부트로더 진입 확인을 먼저 실행하세요.");
+    int slot=physicalSlot+1;
+    runFirmware(write?"펌웨어 1.9.1 기록 준비 중":"부트로더 진입 확인 준비 중",!write,link->{
+      link.updateFirmware(this,write,slot,assignments,status->firmwareStatus=status);
+      return write?"1.9.1 기록 성공 · Wi-Fi 설정 동일 · USB 재연결 확인":"부트로더 확인 성공 · ESP32 4 MB · 정상 USB 복귀 · 기록 없음";
+    });
+  }
+  void updateOta(Uri uri){
+    runFirmware("Wi-Fi OTA 연결을 확인하는 중입니다.",false,
+        link->link.updateOverWifi(this,uri,status->firmwareStatus=status));
+  }
+  private interface FirmwareAction { String run(ControllerLink link) throws IOException; }
+  private void runFirmware(String start,boolean checkBootloader,FirmwareAction action){
+    ControllerLink link=midi;
+    if(firmwareBusy)return;
+    if(!running||link==null||midiHandler==null)throw new IllegalStateException("박스 연결을 먼저 켜 주세요.");
+    if(sequence.busy()||calls.anyActive()||actionPending)throw new IllegalStateException("대화를 완전히 끝낸 뒤 실행하세요.");
+    firmwareBusy=true;
+    bootloaderChecked=false;
+    firmwareStatus=start;
+    if(!midiHandler.post(()->{
+      boolean success=false;
+      try{
+        updateUsbWakeLock(true);
+        firmwareStatus=action.run(link);
+        success=true;
+        Log.i("MayaNative",firmwareStatus);
+      }catch(IOException|RuntimeException e){
+        firmwareStatus="ESP32 업데이트 확인: "+e.getMessage();
+        Log.w("MayaNative","ESP32 펌웨어 작업 실패",e);
+      }finally{
+        updateUsbWakeLock(alwaysOn()&&link.connected());
+        boolean checked=success&&checkBootloader;
+        handler.post(()->{firmwareBusy=false;bootloaderChecked=checked;});
+      }
+    })){
+      firmwareBusy=false;
+      firmwareStatus="USB 연결 서비스를 다시 시작하세요.";
+    }
+  }
   void scanWifi(){if(midi!=null)midi.requestScan();}
   java.util.List<String> accessPoints(){return midi==null?java.util.Collections.emptyList():midi.accessPoints();}
   String wifiScanStatus(){return midi==null?"":midi.scanStatus();}
@@ -365,7 +413,7 @@ public final class SesameControlService extends AccessibilityService {
         else enterReady();
       }else if(SystemClock.elapsedRealtime()<deadline)awaitScreen(deadline);
       else{waking=false;wakeToMute=false;notice="화면 잠금 해제 필요";save();}
-    },220);
+    },70);
   }
   private boolean open(int service,String operation){
     try{
@@ -621,6 +669,7 @@ public final class SesameControlService extends AccessibilityService {
       if(ui.service==sequence.selected()&&ui.mic>=0)mode=ui.mic==1?2:(ptt.continuous()?5:3);
     }
     if(!unlocked()){ready=false;callArmed=false;prepareAfterSwitch=false;mode=0;}
+    else if(sequence.switchingService()) mode=4;
     else if(ready||(cLed==1 && mode!=2 && mode!=3 && mode!=5)) mode=4;
     if(mode!=feedback.mode && sequence.selected()==VoiceService.GEMINI)
       Log.i("MayaNative","Gemini Live LED mode="+mode+" mic="+ui.mic);
