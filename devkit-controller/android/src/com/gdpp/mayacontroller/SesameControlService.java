@@ -30,7 +30,7 @@ public final class SesameControlService extends AccessibilityService {
   private final CallState calls=new CallState();
   private final PttState ptt=new PttState();
   private long lastMicAttempt=0;
-  private long inputGeneration=0;
+  private volatile long inputGeneration=0;
   private volatile ControllerLink midi;
   private volatile boolean running=false;
   private boolean foregroundActive=false;
@@ -45,10 +45,11 @@ public final class SesameControlService extends AccessibilityService {
   private long jobStartedAt=0,observerMillis=0,inputLagMillis=0;
   private boolean actionPending=false,quotaDismissAttempted=false,geminiRejected=false;
   private static final class Feedback {
-    final int selected,led,mode;
-    Feedback(int selected,int led,int mode){this.selected=selected;this.led=led;this.mode=mode;}
+    final int slot,mode;
+    final boolean asleep;
+    Feedback(int slot,int mode,boolean asleep){this.slot=slot;this.mode=mode;this.asleep=asleep;}
   }
-  private volatile Feedback feedback=new Feedback(1,0,0);
+  private volatile Feedback feedback=new Feedback(1,0,false);
   private final int[] counts={0,0,0};
   private volatile String usb="Pro Micro 연결 대기";
   private String notice="",lastAction="",lastSaved="";
@@ -68,6 +69,7 @@ public final class SesameControlService extends AccessibilityService {
     final List<AccessibilityNodeInfo> starts=new ArrayList<>(),ends=new ArrayList<>(),genericEnds=new ArrayList<>(),mics=new ArrayList<>(),dismiss=new ArrayList<>();
     final List<AccessibilityNodeInfo> muteButtons=new ArrayList<>(),unmuteButtons=new ArrayList<>();
     final List<AccessibilityNodeInfo> holdButtons=new ArrayList<>(),resumeButtons=new ArrayList<>();
+    final List<AccessibilityNodeInfo> cameraStarts=new ArrayList<>(),cameraStops=new ArrayList<>();
     void mic(AccessibilityNodeInfo node,String label){
       boolean gemini=ui.service==VoiceService.GEMINI;
       int toggleState=gemini?VoiceLabels.geminiToggleState(label,node.isCheckable(),node.isChecked()):-1;
@@ -112,7 +114,7 @@ public final class SesameControlService extends AccessibilityService {
       }
       if(n!=null)n.recycle();return null;
     }
-    @Override public void close(){for(List<AccessibilityNodeInfo> list:Arrays.asList(starts,ends,genericEnds,mics,dismiss,muteButtons,unmuteButtons,holdButtons,resumeButtons))for(AccessibilityNodeInfo node:list)node.recycle();}
+    @Override public void close(){for(List<AccessibilityNodeInfo> list:Arrays.asList(starts,ends,genericEnds,mics,dismiss,muteButtons,unmuteButtons,holdButtons,resumeButtons,cameraStarts,cameraStops))for(AccessibilityNodeInfo node:list)node.recycle();}
   }
   @Override protected void onServiceConnected(){
     super.onServiceConnected();current=this;running=true;
@@ -120,6 +122,8 @@ public final class SesameControlService extends AccessibilityService {
     int prior=getSharedPreferences("native-abc",0).getInt("selected",1);
     physicalSlot=getSharedPreferences(ControllerLink.SETTINGS,0).getInt("physicalSlot",prior==2?1:0);
     sequence=new AppSequence(VoiceService.slot(assignments,physicalSlot));
+    orientation.idle();
+    updateFeedback();
     PowerManager power=(PowerManager)getSystemService(POWER_SERVICE);
     if(power!=null){usbWakeLock=power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"MayaController:UsbFeedback");usbWakeLock.setReferenceCounted(false);}
     requestForegroundSession();
@@ -131,7 +135,7 @@ public final class SesameControlService extends AccessibilityService {
     heartbeat=new ResilientLoop(()->{
       if(!running)return;
       if(midi==null)createMidi();
-      if(midi!=null){Feedback state=feedback;midi.feedback(physicalSlot+1,state.led,state.mode,assignments);}
+      if(midi!=null){Feedback state=feedback;midi.feedback(state.slot,state.mode,assignments,state.asleep);}
       updateUsbWakeLock(alwaysOn()&&midi!=null&&midi.connected());
       ioTicks++;
       long now=SystemClock.elapsedRealtime();
@@ -180,7 +184,7 @@ public final class SesameControlService extends AccessibilityService {
         receivedInputs++;long receivedAt=SystemClock.uptimeMillis();
         handler.post(()->{if(running){inputLagMillis=SystemClock.uptimeMillis()-receivedAt;SesameControlService.this.press(key);}});
       }
-      @Override public void longPress(){handler.post(()->enterContinuous());}
+      @Override public void longPress(){handler.post(()->requestPrimary(Primary.CAMERA));}
       @Override public void continuousPress(){handler.post(()->toggleContinuous());}
       @Override public void status(String message){usb=message;}
       @Override public void pttReady(){boolean first=!ptt.enabled();ptt.enable();if(first)handler.post(()->pttChanged());}
@@ -200,6 +204,7 @@ public final class SesameControlService extends AccessibilityService {
   @Override public void onDestroy(){shutdown();super.onDestroy();}
   private void shutdown(){
     running=false;handler.removeCallbacksAndMessages(null);
+    orientation.idle();
     updateUsbWakeLock(false);
     foregroundActive=false;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
     if(uiLane!=null)uiLane.close();
@@ -208,60 +213,95 @@ public final class SesameControlService extends AccessibilityService {
     if(current==this)current=null;
   }
   private boolean unlocked(){
-    KeyguardManager lock=(KeyguardManager)getSystemService(KEYGUARD_SERVICE);PowerManager power=(PowerManager)getSystemService(POWER_SERVICE);
-    return power!=null&&power.isInteractive()&&(lock==null||!lock.isKeyguardLocked());
+    KeyguardManager lock=(KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+    return screenOn()&&(lock==null||!lock.isKeyguardLocked());
+  }
+  private boolean screenOn(){
+    PowerManager power=(PowerManager)getSystemService(POWER_SERVICE);
+    return power!=null&&power.isInteractive();
   }
   void press(int key){
     if(!running||key<0||key>2)return;
     counts[key]++;
+    if(key==2){
+      requestPrimary(ptt.continuous()?Primary.MUTE:Primary.CALL);
+      return;
+    }
     if(key<2 && physicalSlot!=key){
       physicalSlot=key;
+      pendingCamera=0;
       getSharedPreferences(ControllerLink.SETTINGS,0).edit().putInt("physicalSlot",key).apply();
     }
-    if(key==2 && ptt.continuous()){
-      leaveContinuous();
-      return;
-    }
-    if(!unlocked()){
-      if(key==2) wakeForReady();
-      else deferredSelection=VoiceService.slot(assignments,key);
-      return;
-    }
+    if(!unlocked())return;
     boolean wasActive=calls.active(sequence.selected()) ||
         (ui.service==sequence.selected() && ui.screen==AppSequence.Screen.ACTIVE);
     long now=SystemClock.uptimeMillis();
-    if(key<2){
-      int service=VoiceService.slot(assignments,key);
-      if(service==sequence.selected()&&!sequence.busy())return;
-      if(!wasActive && !sequence.busy()){
-        deferredSelection=-1;
-        selectIdle(service);
-        if(ready)enterReady();
-      }else if(sequence.select(service,now,wasActive)) {
-        log("서비스 전환: "+TITLES[sequence.working()]+" → "+TITLES[service]);
-        ready=false;
-        ptt.switchCall();
-        inputGeneration++;
-        updateFeedback();
-        requestScan();
+    int service=VoiceService.slot(assignments,key);
+    if(service==sequence.selected()&&!sequence.busy())return;
+    if(!wasActive && !sequence.busy()){
+      selectIdle(service);
+    }else if(sequence.select(service,now,wasActive)) {
+      log("서비스 전환: "+TITLES[sequence.working()]+" → "+TITLES[service]);
+      ptt.switchCall();
+      inputGeneration++;
+    }
+    updateFeedback();
+    requestScan();
+    save();
+  }
+
+  private enum Primary { CALL, CAMERA, MUTE }
+  private void requestPrimary(Primary command){
+    if(!running||firmwareBusy||waking)return;
+    long now=SystemClock.uptimeMillis();
+    if(now-lastControl<180)return;
+    lastControl=now;
+    if(!unlocked())wakeForCall(command);
+    else runPrimary(command,false);
+  }
+
+  private void runPrimary(Primary command,boolean justWoke){
+    if(command==Primary.MUTE){
+      ptt.cancel();
+      notice="음소거 대기로 돌아가는 중";
+      pttChanged();updateFeedback();
+      return;
+    }
+    int service=VoiceService.slot(assignments,physicalSlot);
+    boolean camera=command==Primary.CAMERA;
+    if(camera&&!VoiceLabels.supportsLiveCamera(service)){
+      cameraMessage(TITLES[service]+"의 카메라 공유를 사용할 수 없습니다. Gemini Live를 선택해 주세요.");
+      return;
+    }
+    if(sequence.busy()){
+      if(camera&&sequence.preparingCall()&&sequence.target()==service){
+        pendingCamera=service;
+        cameraDeadline=SystemClock.uptimeMillis()+75000;
       }
       return;
     }
-
-    if(waking||sequence.busy()||now-lastControl<180)return;
-    lastControl=now;
-    if(!ready && !(callArmed && wasActive)){
-      enterReady();
+    long now=SystemClock.uptimeMillis();
+    boolean oldActive=calls.active(sequence.selected())||
+        (ui.service==sequence.selected()&&ui.screen==AppSequence.Screen.ACTIVE);
+    boolean stop=!camera&&!justWoke&&callArmed&&oldActive&&service==sequence.selected();
+    pendingCamera=camera?service:0;
+    if(camera)cameraDeadline=now+75000;
+    if(camera&&service==sequence.selected()&&ui.service==service&&ui.screen==AppSequence.Screen.ACTIVE&&ui.mic==1){
+      runPendingCamera();
       return;
     }
-    boolean start=ready;
-    boolean accepted=start?sequence.startOrKeep(now):sequence.toggle(now,true);
-    if(!accepted)return;
-    ready=false;
-    callArmed=start;
+    if(stop)sequence.toggle(now,true);
+    else if(service!=sequence.selected()&&oldActive)sequence.select(service,now,true);
+    else {
+      if(service!=sequence.selected())selectIdle(service);
+      sequence.startOrKeep(now);
+    }
+    if(!stop)orientation.apply();
+    callArmed=!stop;
     ptt.normal();
     inputGeneration++;
     notice="";
+    updateFeedback();
     requestScan();
     save();
   }
@@ -271,16 +311,11 @@ public final class SesameControlService extends AccessibilityService {
     else enterContinuous();
   }
   private void leaveContinuous(){
-    ptt.cancel();
-    notice="음소거 대기로 돌아가는 중";
-    lastControl=SystemClock.uptimeMillis();
-    if(!unlocked()){wakeToMute=true;wakeForReady();}
-    else pttChanged();
-    updateFeedback();
+    requestPrimary(Primary.MUTE);
   }
   private void enterContinuous(){
     ControllerLink link=midi;
-    if(!running||!unlocked()||link==null||!link.connected()||ready||sequence.busy())return;
+    if(!running||!unlocked()||link==null||!link.connected()||sequence.busy())return;
     if(ui.service!=sequence.selected()||ui.screen!=AppSequence.Screen.ACTIVE||ui.mic<0){
       notice="연속 대화를 시작하려면 먼저 통화를 연결하세요";
       save();
@@ -297,27 +332,6 @@ public final class SesameControlService extends AccessibilityService {
     getSharedPreferences("native-abc",0).edit().putInt("selected",service).apply();
     inputGeneration++;
   }
-  private void enterReady(){
-    if(deferredSelection>0 && deferredSelection!=sequence.selected()){
-      int service=deferredSelection;
-      boolean oldCall=calls.active(sequence.selected());
-      if(sequence.busy()){prepareAfterSwitch=true;return;}
-      if(oldCall){
-        prepareAfterSwitch=true;
-        sequence.selectForReady(service,SystemClock.uptimeMillis());
-        updateFeedback();
-        requestScan();
-        return;
-      }
-      selectIdle(service);
-    }
-    deferredSelection=-1;
-    ready=open(sequence.selected(),"");
-    if(ready)notice="준비됨 · 대화 버튼을 한 번 더 누르세요";
-    updateFeedback();
-    requestScan();
-    save();
-  }
   private volatile int assignments=VoiceService.DEFAULT_ASSIGNMENTS;
   private volatile int physicalSlot;
   boolean applyAssignments(int a,int b){
@@ -326,20 +340,18 @@ public final class SesameControlService extends AccessibilityService {
     assignments=VoiceService.pack(a,b);
     getSharedPreferences(ControllerLink.SETTINGS,0).edit().putInt("assignments",assignments).apply();
     ptt.cancel();
-    ready=false;
     callArmed=false;
-    deferredSelection=-1;
+    pendingCamera=0;
     selectIdle(VoiceService.slot(assignments,physicalSlot));
     updateFeedback();
     requestScan();
     return true;
   }
-  private int deferredSelection=-1;
   private boolean waking;
-  private boolean wakeToMute;
-  private boolean ready;
   private boolean callArmed;
-  private boolean prepareAfterSwitch;
+  private int pendingCamera;
+  private long cameraDeadline;
+  private final CallOrientation orientation=new CallOrientation(this);
   private long lastControl;
   void configureBox(String ssid,String password){
     ControllerLink link=midi;
@@ -395,28 +407,28 @@ public final class SesameControlService extends AccessibilityService {
   java.util.List<String> accessPoints(){return midi==null?java.util.Collections.emptyList():midi.accessPoints();}
   String wifiScanStatus(){return midi==null?"":midi.scanStatus();}
   String configurationStatus(){return midi==null?"":midi.configStatus();}
-  private void wakeForReady(){
+  private void wakeForCall(Primary command){
     if(waking)return;
     waking=true;
     try{
       startActivity(new Intent(this,WakeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-      awaitScreen(SystemClock.elapsedRealtime()+4000);
-    }catch(RuntimeException e){waking=false;wakeToMute=false;notice="화면 켜기 요청 실패";save();}
+      awaitScreen(SystemClock.elapsedRealtime()+4000,command);
+    }catch(RuntimeException e){waking=false;notice="화면 켜기 요청 실패";save();}
   }
-  private void awaitScreen(long deadline){
+  private void awaitScreen(long deadline,Primary command){
     handler.postDelayed(()->{
       if(!running){waking=false;return;}
       if(unlocked()){
         waking=false;
         lastControl=SystemClock.uptimeMillis();
-        if(wakeToMute){wakeToMute=false;pttChanged();}
-        else enterReady();
-      }else if(SystemClock.elapsedRealtime()<deadline)awaitScreen(deadline);
-      else{waking=false;wakeToMute=false;notice="화면 잠금 해제 필요";save();}
+        runPrimary(command,true);
+      }else if(SystemClock.elapsedRealtime()<deadline)awaitScreen(deadline,command);
+      else{waking=false;notice="화면 잠금 해제 필요";save();}
     },70);
   }
   private boolean open(int service,String operation){
     try{
+      if(sequence.preparingCall()&&(operation.isEmpty()||operation.equals("call")))orientation.apply();
       Intent intent;
       if(operation.isEmpty())intent=getPackageManager().getLaunchIntentForPackage(VoiceService.PACKAGES[service]);
       else intent=new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.sesame.com/mobile-app/"+operation)).setPackage(VoiceService.PACKAGES[VoiceService.SESAME]);
@@ -473,6 +485,12 @@ public final class SesameControlService extends AccessibilityService {
                 if(VoiceLabels.acknowledge(label))result.add(result.dismiss,node);
                 if(VoiceLabels.limit(label)){result.limit=true;controls.add(label);}
                 if(VoiceLabels.connecting(label))result.connecting=true;
+                if(VoiceLabels.supportsLiveCamera(result.ui.service)){
+                  String cameraState=Build.VERSION.SDK_INT>=30?string(node.getStateDescription()):"";
+                  int camera=VoiceLabels.cameraAction(label,cameraState,node.isCheckable(),node.isChecked());
+                  if(camera==1)result.add(result.cameraStarts,node);
+                  else if(camera==2)result.add(result.cameraStops,node);
+                }
               }
             }
           }
@@ -569,14 +587,67 @@ public final class SesameControlService extends AccessibilityService {
     return true;
   }
   private Ui readUi(){try(Scan current=scan()){return current.ui;}}
-  private String voiceAction(int service,AppSequence.Action action)throws Exception{
-    for(int attempt=0;attempt<2;attempt++){
-      if(!running)throw new IllegalStateException("서비스 중지됨");
+  private void cameraMessage(String message){
+    log(message);
+    android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show();
+  }
+  private boolean cameraRequestValid(long generation){
+    ControllerLink link=midi;
+    return running&&inputGeneration==generation&&unlocked()&&link!=null&&link.connected();
+  }
+  private String toggleCamera(int service,long generation){
+    boolean enabling;
+    try(Scan fresh=scan()){
+      if(!cameraRequestValid(generation)||fresh.ui.service!=service||
+          fresh.ui.screen!=AppSequence.Screen.ACTIVE||fresh.ui.incomplete||fresh.ui.mic!=1)
+        return "카메라 명령이 취소되었습니다. 통화와 음소거 상태를 확인해 주세요.";
+      enabling=fresh.cameraStarts.size()==1&&fresh.cameraStops.isEmpty();
+      if(!enabling&&(fresh.cameraStops.size()!=1||!fresh.cameraStarts.isEmpty()))
+        return TITLES[service]+" 화면에서 카메라 공유 버튼을 확인하지 못했습니다.";
+      AccessibilityNodeInfo target=(enabling?fresh.cameraStarts:fresh.cameraStops).get(0);
+      if(!cameraRequestValid(generation)||!target.isClickable()||!target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        return "카메라 공유 명령을 실행하지 못했습니다.";
+    }
+    long deadline=SystemClock.uptimeMillis()+2500;
+    while(cameraRequestValid(generation)&&SystemClock.uptimeMillis()<deadline){
+      SystemClock.sleep(100);
+      try(Scan observed=scan()){
+        if(observed.ui.service!=service)break;
+        if(!observed.ui.incomplete&&(enabling?observed.cameraStops.size()==1&&observed.cameraStarts.isEmpty():
+            observed.cameraStarts.size()==1&&observed.cameraStops.isEmpty()))
+          return enabling?"카메라 공유 시작 확인":"카메라 공유 종료 확인";
+      }
+    }
+    return "AI 화면에서 카메라 상태 또는 권한을 확인해 주세요.";
+  }
+  private void runPendingCamera(){
+    if(pendingCamera==0||sequence.busy()||actionPending||uiLane.busy()||
+        ui.service!=pendingCamera||ui.screen!=AppSequence.Screen.ACTIVE||ui.mic!=1)return;
+    int service=pendingCamera;
+    long generation=inputGeneration;
+    pendingCamera=0;
+    actionPending=true;
+    if(!uiLane.submit(()->toggleCamera(service,generation),(message,error)->{
+      actionPending=false;
+      if(!running)return;
+      if(inputGeneration==generation)cameraMessage(error==null?message:"카메라 화면을 확인하지 못했습니다.");
+      requestScan();
+    }))actionPending=false;
+  }
+  private String voiceAction(int service,AppSequence.Action action,long generation)throws Exception{
+    for(int attempt=0;attempt<6;attempt++){
+      if(!running||generation!=inputGeneration||!unlocked())return "이전 요청 취소";
       try(Scan current=scan()){
-        if(current.ui.service!=service)throw new IllegalStateException("선택 앱 화면이 아님");
+        if(current.ui.service!=service||current.ui.screen==AppSequence.Screen.UNKNOWN||
+            current.ui.screen==AppSequence.Screen.AMBIGUOUS){
+          SystemClock.sleep(120);
+          continue;
+        }
         List<AccessibilityNodeInfo> targets;
         if(action==AppSequence.Action.START){
-          if(current.ui.screen!=AppSequence.Screen.IDLE)throw new IllegalStateException("시작 화면 미확인");
+          if(current.ui.screen==AppSequence.Screen.ACTIVE||current.ui.screen==AppSequence.Screen.CONNECTING)
+            return TITLES[service]+": 음성 연결 확인 중";
+          if(current.ui.screen!=AppSequence.Screen.IDLE)break;
           targets=current.starts;
         }else if(current.ui.screen==AppSequence.Screen.IDLE)return TITLES[service]+": 종료 상태 확인";
         else if(current.ui.screen==AppSequence.Screen.BLOCKED)targets=current.dismiss;
@@ -584,7 +655,7 @@ public final class SesameControlService extends AccessibilityService {
           if(current.ui.screen!=AppSequence.Screen.ACTIVE&&current.ui.screen!=AppSequence.Screen.CONNECTING)throw new IllegalStateException("종료 화면 미확인");
           targets=!current.ends.isEmpty()?current.ends:current.genericEnds;
         }
-        if(targets.size()==1&&targets.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        if(generation==inputGeneration&&unlocked()&&targets.size()==1&&targets.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK))
           return TITLES[service]+": "+(action==AppSequence.Action.START?"음성 시작":current.ui.screen==AppSequence.Screen.BLOCKED?"한도 안내 닫기":"음성 종료");
       }
       SystemClock.sleep(80);
@@ -599,7 +670,6 @@ public final class SesameControlService extends AccessibilityService {
       if(!running)return;
       if(generation!=inputGeneration){requestScan();return;}
       if(error!=null){
-        if(sequence.busy())sequence.fail("앱 화면 확인 오류 · USB 입력은 유지됩니다");
         notice="앱 화면 확인 재시도 중…";Log.w("MayaNative","화면 조회 오류",error);updateFeedback();save();return;
       }
       applyUi(next);
@@ -611,10 +681,11 @@ public final class SesameControlService extends AccessibilityService {
       return;
     }
     if(action==AppSequence.Action.START)geminiRejected=false;
-    actionPending=true;long started=SystemClock.uptimeMillis();
-    if(!uiLane.submit(()->voiceAction(service,action),(result,error)->{
+    actionPending=true;long started=SystemClock.uptimeMillis(),generation=inputGeneration;
+    if(!uiLane.submit(()->voiceAction(service,action,generation),(result,error)->{
       actionPending=false;jobStartedAt=0;observerMillis=SystemClock.uptimeMillis()-started;
       if(!running)return;
+      if(generation!=inputGeneration){requestScan();return;}
       if(error==null){lastAction=result;log(result);}
       else{
         if(!cleanup)sequence.fail(TITLES[service]+"의 음성 버튼을 확인하지 못했어요");
@@ -654,9 +725,9 @@ public final class SesameControlService extends AccessibilityService {
     if(sequence.completed>before){
       if(ui.screen==AppSequence.Screen.IDLE){calls.ended(ui.service);callArmed=false;}
       notice="";log("상태 확인 완료: "+TITLES[sequence.selected()]+" / "+ui.screen);
-      if(prepareAfterSwitch&&!sequence.busy()){prepareAfterSwitch=false;enterReady();}
     }
-    else if(wasBusy&&!sequence.busy()&&!sequence.error.isEmpty()){prepareAfterSwitch=false;log(sequence.error);}
+    else if(wasBusy&&!sequence.busy()&&!sequence.error.isEmpty()){pendingCamera=0;log(sequence.error);}
+    runPendingCamera();
     updateFeedback();save();
   }
   private void updateFeedback(){
@@ -668,16 +739,25 @@ public final class SesameControlService extends AccessibilityService {
       mode=1;
       if(ui.service==sequence.selected()&&ui.mic>=0)mode=ui.mic==1?2:(ptt.continuous()?5:3);
     }
-    if(!unlocked()){ready=false;callArmed=false;prepareAfterSwitch=false;mode=0;}
-    else if(sequence.switchingService()) mode=4;
-    else if(ready||(cLed==1 && mode!=2 && mode!=3 && mode!=5)) mode=4;
-    if(mode!=feedback.mode && sequence.selected()==VoiceService.GEMINI)
-      Log.i("MayaNative","Gemini Live LED mode="+mode+" mic="+ui.mic);
-    feedback=new Feedback(sequence.selected(),cLed,mode);
+    boolean asleep=!screenOn();
+    if(asleep||!unlocked()){callArmed=false;pendingCamera=0;mode=0;}
+    else if(waking||sequence.preparingCall()) mode=4;
+    // Gemini returns to its chat in the same activity after a Live call ends.
+    // Keep its landscape request through that idle screen while Gemini is selected.
+    if(asleep||(mode==0&&!sequence.busy()&&sequence.selected()!=VoiceService.GEMINI))orientation.idle();
+    int slot=physicalSlot+1;
+    if(mode!=feedback.mode||slot!=feedback.slot||asleep!=feedback.asleep)
+      Log.i("MayaNative",TITLES[sequence.selected()]+" LED mode="+mode+" mic="+ui.mic+" slot="+slot+" asleep="+asleep);
+    feedback=new Feedback(slot,mode,asleep);
   }
   private final Runnable tick=new Runnable(){@Override public void run(){
     if(!running)return;
-    try{sequence.expire(SystemClock.uptimeMillis());updateFeedback();requestScan();save();}
+    try{
+      long now=SystemClock.uptimeMillis();
+      if(sequence.expire(now))pendingCamera=0;
+      if(pendingCamera!=0&&now>=cameraDeadline){pendingCamera=0;cameraMessage("카메라를 열기 전에 음소거 통화를 확인하지 못했습니다.");}
+      updateFeedback();requestScan();save();
+    }
     catch(RuntimeException e){if(sequence!=null)sequence.fail("제어 상태 복구 중 · USB 입력은 유지");Log.w("MayaNative","주기 복구",e);}
     finally{if(running)handler.postDelayed(this,ptt.enabled()?80:400);}
   }};

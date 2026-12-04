@@ -8,7 +8,7 @@ final class AppSequence {
   private Phase phase=Phase.NONE;
   private int selected=1,working=1,target=1;
   private boolean switching=false,resume=false,sent=false,opened=false,redirect=false;
-  private boolean stopRequested=false,keepActive=false,prepareOnly=false;
+  private boolean stopRequested=false,keepActive=false;
   private long deadline=0,notBefore=0,lastOpenAt=0;
   private long activeSince=-1;
   private long ambiguousSince=-1;
@@ -22,6 +22,7 @@ final class AppSequence {
   boolean switchingService(){return busy()&&switching;}
   boolean stopping(){return phase==Phase.STOPPING;}
   boolean starting(){return phase==Phase.STARTING||(phase==Phase.TARGET&&resume);}
+  boolean preparingCall(){return busy()&&(keepActive||switching||starting());}
   boolean expire(long now){if(busy()&&now>=deadline){fail("대화 상태 확인 시간 초과 · 현재 앱을 확인하세요");return true;}return false;}
   boolean select(int service,long now){
     return select(service,now,false);
@@ -51,10 +52,6 @@ final class AppSequence {
     selected=working=target=service;
     error="";
   }
-  void selectForReady(int service,long now){
-    begin(true,service,now);
-    prepareOnly=true;
-  }
   boolean startOrKeep(long now){
     if(busy())return false;
     begin(false,selected,now);
@@ -62,7 +59,7 @@ final class AppSequence {
     return true;
   }
   private void begin(boolean isSwitch,int service,long now){
-    switching=isSwitch;resume=false;sent=false;opened=false;redirect=false;stopRequested=false;keepActive=false;prepareOnly=false;error="";
+    switching=isSwitch;resume=false;sent=false;opened=false;redirect=false;stopRequested=false;keepActive=false;error="";
     working=selected;target=service;phase=Phase.SOURCE;deadline=now+45000;notBefore=now;activeSince=-1;ambiguousSince=-1;
   }
   void fail(String message){phase=Phase.NONE;error=message;sent=false;redirect=false;}
@@ -98,7 +95,7 @@ final class AppSequence {
       if(keepActive && (screen==Screen.ACTIVE||screen==Screen.CONNECTING)){
         phase=Phase.STARTING;sent=(screen==Screen.ACTIVE);deadline=now+35000;
       }else if(screen==Screen.ACTIVE||screen==Screen.CONNECTING||screen==Screen.BLOCKED){
-        resume=!prepareOnly&&switching&&(resume||screen!=Screen.BLOCKED);
+        resume=switching&&(resume||screen!=Screen.BLOCKED);
         phase=Phase.STOPPING;sent=false;opened=false;deadline=now+35000;
       }else if(switching){target(now);return Action.NONE;}
       else if(stopRequested){finish();return Action.NONE;}

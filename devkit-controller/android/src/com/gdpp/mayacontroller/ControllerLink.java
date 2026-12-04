@@ -41,6 +41,9 @@ final class ControllerLink {
   private volatile String transport="";
   private long boot=-1, clicks=-1, longPresses=-1, continuousPresses=-1;
   private long deliveredWakeBoot=-1, deliveredWakeClick=-1;
+  private long deliveredCameraBoot=-1, deliveredCameraPress=-1;
+  private static final String[] OLED_VIEWS={"UNKNOWN","STATUS","SLEEP","SLEEP_ANIMATION","READY","MUTED","TALK","LIVE","WAIT"};
+  private long lastOledReport=-1;
   private int choice=0;
   private boolean released=false;
   private long lastAnswer=0, nextUsbOpen=0;
@@ -97,9 +100,9 @@ final class ControllerLink {
 
 
 
-  void feedback(int selectedSlot,int led,int mode,int assignments) {
+  void feedback(int selectedSlot,int mode,int assignments,boolean asleep) {
     String nonce=nonce(12);
-    String request=pollRequest(nonce,selectedSlot,mode,assignments);
+    String request=pollRequest(nonce,selectedSlot,mode,assignments,asleep);
     try {
       openUsb();
       if (scanDeadline!=0 && SystemClock.elapsedRealtime()>scanDeadline) {
@@ -164,8 +167,8 @@ final class ControllerLink {
     }
   }
 
-  private static String pollRequest(String nonce,int slot,int mode,int assignments){
-    return "P "+nonce+" "+slot+" "+mode+" 5 "+VoiceService.slot(assignments,0)+" "+VoiceService.slot(assignments,1);
+  private static String pollRequest(String nonce,int slot,int mode,int assignments,boolean asleep){
+    return "P "+nonce+" "+slot+" "+mode+" 9 "+VoiceService.slot(assignments,0)+" "+VoiceService.slot(assignments,1)+" "+(asleep?1:0);
   }
 
   String updateOverWifi(Context context,Uri file,java.util.function.Consumer<String> status) throws IOException {
@@ -253,7 +256,7 @@ final class ControllerLink {
     long deadline=SystemClock.elapsedRealtime()+7500;
     do{
       String nonce=nonce(12);
-      String reply=usbExchange(pollRequest(nonce,slot,0,assignments),"S "+nonce+" ",null,175);
+      String reply=usbExchange(pollRequest(nonce,slot,0,assignments,false),"S "+nonce+" ",null,175);
       if(reply!=null&&accept(reply,nonce,"USB"))return;
     }while(SystemClock.elapsedRealtime()<deadline);
     closeUsb();
@@ -374,16 +377,23 @@ final class ControllerLink {
 
   private boolean accept(String response,String nonce,String path) {
     String[] fields=response.split(" ");
-    if ((fields.length<6 || fields.length>9) || !fields[0].equals("S") || !fields[1].equals(nonce)) return false;
+    if ((fields.length<6 || fields.length>11) || !fields[0].equals("S") || !fields[1].equals(nonce)) return false;
     try {
       long id=Long.parseLong(fields[2]), count=Long.parseLong(fields[3]);
       int nextChoice=Integer.parseInt(fields[4]), held=Integer.parseInt(fields[5]);
       long longCount=fields.length>=7?Long.parseLong(fields[6]):-1;
       long continuousCount=fields.length>=8?Long.parseLong(fields[7]):-1;
-      long wakeClick=fields.length==9?Long.parseLong(fields[8]):0;
+      long wakeClick=fields.length>=9?Long.parseLong(fields[8]):0;
+      long cameraPress=fields.length>=10?Long.parseLong(fields[9]):0;
+      long oledReport=fields.length>=11?Long.parseLong(fields[10]):-1;
       if (id<0 || count<0 || nextChoice<1 || nextChoice>2 || held<0 || held>1) return false;
-      if (wakeClick<0 || wakeClick>0xffffffffL) return false;
+      if (wakeClick<0 || wakeClick>0xffffffffL || cameraPress<0 || cameraPress>0xffffffffL) return false;
+      if(fields.length>=11&&(oledReport<0||oledReport>0xffffffffL||(oledReport&15)>=OLED_VIEWS.length))return false;
       boolean fresh=boot!=id || !connected || !transport.equals(path);
+      if(oledReport>=0&&(fresh||oledReport!=lastOledReport)){
+        android.util.Log.i("MayaNative","OLED "+OLED_VIEWS[(int)(oledReport&15)]+" sleepDraws="+(oledReport>>>4));
+      }
+      lastOledReport=oledReport;
       if (fresh) { listener.disconnected(); released=false; }
       boot=id;
       connected=true;
@@ -399,7 +409,12 @@ final class ControllerLink {
         listener.press(2);
       }else if(!fresh&&count==((clicks+1)&0xffffffffL)&&
           (id!=deliveredWakeBoot||count!=deliveredWakeClick))listener.press(2);
-      if (!fresh && longPresses>=0 && longCount==((longPresses+1)&0xffffffffL)) listener.longPress();
+      if(cameraPress!=0&&(id!=deliveredCameraBoot||cameraPress!=deliveredCameraPress)){
+        deliveredCameraBoot=id;
+        deliveredCameraPress=cameraPress;
+        listener.longPress();
+      }else if(!fresh&&longPresses>=0&&longCount==((longPresses+1)&0xffffffffL)&&
+          (id!=deliveredCameraBoot||longCount!=deliveredCameraPress))listener.longPress();
       clicks=count;
       longPresses=longCount;
       if (!fresh && continuousPresses>=0 && continuousCount==((continuousPresses+1)&0xffffffffL)) listener.continuousPress();

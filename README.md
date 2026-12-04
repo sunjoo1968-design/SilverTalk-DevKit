@@ -1,12 +1,14 @@
 # SilverTalk DevKit
 
-제작자 SunjooAn · 갤럭시 앱 1.12.3 · ESP32 DevKit 펌웨어 2.0.4
+제작자 SunjooAn · 갤럭시 앱 1.13.4 · ESP32 DevKit 펌웨어 2.1.2
+
+대기 버튼을 한 번 짧게 누르면 음소거 대화 대기까지 이어지고, 3초 누르면 지원되는 통화의 카메라 공유를 전환합니다. 갤럭시 화면이 켜져 있으면 통화 상태가 잠시 비어도 OLED는 대기 표시를 유지합니다. 가로 유지 옵션을 켜면 Gemini Live는 통화 종료 뒤에도 가로를 유지합니다. Sesame은 기존 앱의 세로 화면으로 열립니다. [버튼과 OLED 확인](devkit-controller/docs/Wi-Fi-OTA.md#oled-표시-시험)
 
 SilverTalk는 ESP32-WROOM-32 박스의 물리 버튼으로 갤럭시에서 AI 음성 대화를 시작하고 마이크를 제어합니다. USB 또는 Wi-Fi로 박스를 연결하고, 보호자가 A·B 위치에 ChatGPT, Gemini Live, Sesame, Pi를 배정할 수 있습니다. 음성 입출력은 갤럭시의 마이크와 스피커를 사용합니다.
 
 ## 설치와 사용
 
-최신 배포 ZIP에는 앱 1.12.3, 서명된 OTA 펌웨어 2.0.4, PC 초기 설치 파일, 배선도와 부품표, PCB 거버와 케이스 STL이 들어 있습니다. [최신 ZIP 바로 다운로드](https://github.com/sunjoo1968-design/SilverTalk-DevKit/releases/latest/download/SilverTalk-DevKit-Latest.zip)
+최신 배포 ZIP에는 앱 1.13.4, 서명된 OTA 펌웨어 2.1.2, PC 초기 설치 파일, 배선도와 부품표, PCB 거버와 케이스 STL이 들어 있습니다. [최신 ZIP 바로 다운로드](https://github.com/sunjoo1968-design/SilverTalk-DevKit/releases/latest/download/SilverTalk-DevKit-Latest.zip)
 
 OTA를 지원하는 박스는 BF414를 연결한 채 **보호자 설정 → ESP32 Wi-Fi 업데이트**에서 서명된 ZIP을 선택합니다. 새 보드나 구형 단일 앱 보드는 최초 한 번 PC에서 설치합니다. 기존 SilverTalk 보드의 전환 절차는 Wi-Fi 설정을 보존합니다. [갤럭시 OTA 안내](devkit-controller/docs/Wi-Fi-OTA.md) · [PC 플래싱 안내](devkit-controller/docs/펌웨어-플래싱.md)
 
@@ -14,13 +16,13 @@ OTA를 지원하는 박스는 BF414를 연결한 채 **보호자 설정 → ESP3
 - [ESP32 펌웨어 플래싱 상세 안내](devkit-controller/docs/펌웨어-플래싱.md)
 - [GPIO 배선도](devkit-controller/docs/배선도.svg)와 [부품표](devkit-controller/docs/부품표.md)
 
-통화 중 대기 버튼을 3초 눌러 연속 대화를 켜고, 짧게 눌러 음소거 대기로 돌아옵니다. 선택 사양인 연속 대화 전용 버튼은 GPIO33, 전용 LED는 GPIO13에 연결합니다.
+GPIO33 연속 대화 전용 버튼으로 연속 대화를 켭니다. 전용 LED는 GPIO13에 연결합니다. 연속 대화 중 대기 버튼을 짧게 누르면 음소거 대기로 돌아옵니다.
 
-펌웨어 2.0.3부터 OLED에 PTT 중에는 큰 `TALK`, 연속 대화 중에는 큰 `LIVE`가 표시됩니다. 갤럭시에서 마이크가 열린 상태를 확인한 뒤 표시하고, 다시 음소거되면 `MUTED`를 잠시 표시합니다.
+OLED에 PTT 중에는 큰 `TALK`, 연속 대화 중에는 큰 `LIVE`가 표시됩니다. 갤럭시에서 마이크가 열린 상태를 확인한 뒤 표시하고, 다시 음소거되면 `MUTED`를 잠시 표시합니다.
 
 통화 중 A/B 스위치를 바꾸면 새 서비스가 연결되는 동안 선택 LED와 OLED의 `READY` 표시를 유지합니다. 전환 중 다시 스위치를 바꾸면 마지막 위치를 따릅니다. 다른 기종에서는 PD 충전과 USB 호스트 동시 동작 및 사용할 AI 앱의 마이크 제어를 설치할 때 확인하세요.
 
-대화가 종료되거나 갤럭시 화면이 꺼지면 박스 전면 LED가 모두 꺼지고 OLED에 큰 `Sleep`이 표시됩니다. 펌웨어 2.0.4에서는 `Sleep` 상태로 약 1분간 박스 입력이 없으면 잠자는 얼굴과 `Z`가 움직입니다. 대기 버튼으로 다시 준비 상태에 들어갈 수 있습니다.
+통화를 종료하면 박스 전면 LED가 꺼집니다. 갤럭시 화면이 꺼지면 OLED에 큰 `Sleep`이 표시되고, 약 1분 동안 박스 입력이 없으면 잠자는 얼굴과 `Z`가 움직입니다. 대기 버튼으로 다시 준비 상태에 들어갈 수 있습니다.
 
 ## 프로토타입 PCB
 
@@ -44,7 +46,7 @@ PCB r1.0은 30핀 ESP32-WROOM-32 DevKit을 두 줄의 암헤더에 끼우고, �
 Windows PowerShell, JDK 17 이상, Android SDK Platform 36과 Build Tools 35.0.0을 사용합니다. 구형 단일 앱 보드의 USB 복구 기능을 빌드하려면 최신 배포 APK에서 `assets/silvertalk-devkit-1.9.1.bin`을 추출합니다. APK가 있는 폴더에서 다음 명령을 실행합니다.
 
 ```powershell
-jar xf SilverTalk-DevKit-1.12.3.apk assets/silvertalk-devkit-1.9.1.bin
+jar xf SilverTalk-DevKit-1.13.4.apk assets/silvertalk-devkit-1.9.1.bin
 ```
 
 저장소 루트에서 추출한 파일의 경로를 지정해 앱을 빌드합니다.

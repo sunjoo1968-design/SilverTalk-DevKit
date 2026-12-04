@@ -20,6 +20,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ota.h"
+#include "panel_state.h"
 
 static i2c_master_dev_handle_t oled;
 static const uint32_t setup_display_ms=60000;
@@ -153,8 +154,13 @@ static void init_oled(void) {
 #define LINE_SIZE 256
 static esp_netif_t *station;
 static unsigned boot_id;
-static atomic_uint clicks, long_presses, continuous_presses, selection, talk, mode, usb_seen, wifi_seen;
+enum { MODE_MASK=7, PHONE_ASLEEP=8, FEEDBACK_SLOT_SHIFT=4, SCREEN_STATE_REPORTED=64 };
+enum { VIEW_UNDRAWN, VIEW_STATUS, VIEW_SLEEP, VIEW_SLEEP_ANIMATION, VIEW_READY, VIEW_MUTED,
+    VIEW_TALK, VIEW_LIVE, VIEW_WAIT };
+static atomic_uint clicks, long_presses, continuous_presses, selection, talk, feedback, usb_seen, wifi_seen;
 static atomic_uint early_wake_click, early_wake_at;
+static atomic_uint camera_press, camera_press_at;
+static atomic_uint oled_report;
 static char wifi_key[33];
 static atomic_uint slot_services=(2U<<4)|1U;
 static bool reconnect_wifi;
@@ -165,9 +171,31 @@ static bool recent(unsigned at) {
     return at && (unsigned)(xTaskGetTickCount() - at) < pdMS_TO_TICKS(1600);
 }
 
+static bool screen_report_recent(unsigned at,TickType_t now) {
+    return at && (unsigned)(now-at)<pdMS_TO_TICKS(5000);
+}
+
 static bool controller_idle(void) {
-    return atomic_load(&mode)==0 ||
+    return (atomic_load(&feedback)&MODE_MASK)==0 ||
         (!recent(atomic_load(&usb_seen)) && !recent(atomic_load(&wifi_seen)));
+}
+
+static unsigned next_press(atomic_uint *counter) {
+    unsigned count=atomic_fetch_add(counter,1)+1;
+    return count?count:atomic_fetch_add(counter,1)+1;
+}
+
+static void standby_press(bool held,TickType_t now) {
+    if (held) {
+        atomic_store(&camera_press,next_press(&long_presses));
+        atomic_store(&camera_press_at,now);
+    } else {
+        unsigned count=next_press(&clicks);
+        if (controller_idle()) {
+            atomic_store(&early_wake_click,count);
+            atomic_store(&early_wake_at,now);
+        }
+    }
 }
 
 static void mac(const char *message, char output[65]) {
@@ -249,7 +277,7 @@ static void respond(char *request, char *response, bool usb) {
     }
     char nonce[25];
     unsigned selected, audio_mode;
-    unsigned protocol=1,a=0,b=0;
+    unsigned protocol=1,a=0,b=0,asleep=0;
     if (!usb && sscanf(request,"D %24[0-9a-f]",nonce)==1 && strlen(nonce)==24) {
         char signature[65];
         snprintf(response,LINE_SIZE,"HERE %s",nonce);
@@ -258,15 +286,17 @@ static void respond(char *request, char *response, bool usb) {
         strcat(response,signature);
         return;
     }
-    int fields=sscanf(request,"P %24[0-9a-f] %u %u %u %u %u",nonce,&selected,&audio_mode,&protocol,&a,&b);
+    int fields=sscanf(request,"P %24[0-9a-f] %u %u %u %u %u %u",nonce,&selected,&audio_mode,&protocol,&a,&b,&asleep);
     if (fields<3 ||
         selected>2 || audio_mode>5) return;
     if (protocol>=3) {
-        if (fields!=6 || a<1 || a>4 || b<1 || b>4) return;
+        if (fields!=(protocol>=6?7:6) || a<1 || a>4 || b<1 || b>4 || asleep>1 ||
+            (asleep&&audio_mode!=0)) return;
         atomic_store(&slot_services,a|(b<<4));
     }
     atomic_store(usb?&usb_seen:&wifi_seen,xTaskGetTickCount());
-    atomic_store(&mode,audio_mode);
+    atomic_store(&feedback,(selected<<FEEDBACK_SLOT_SHIFT)|(asleep?PHONE_ASLEEP:0)|
+        (protocol>=8?SCREEN_STATE_REPORTED:0)|audio_mode);
     snprintf(response,LINE_SIZE,"S %s %u %u %u %u",nonce,boot_id,
         atomic_load(&clicks),atomic_load(&selection),atomic_load(&talk));
     if (protocol>=2) {
@@ -282,6 +312,16 @@ static void respond(char *request, char *response, bool usb) {
         unsigned wake=at && xTaskGetTickCount()-at<pdMS_TO_TICKS(6500)?atomic_load(&early_wake_click):0;
         size_t used=strlen(response);
         snprintf(response+used,LINE_SIZE-used," %u",wake);
+    }
+    if (protocol>=7) {
+        unsigned at=atomic_load(&camera_press_at);
+        unsigned recent_press=at&&xTaskGetTickCount()-at<pdMS_TO_TICKS(6500)?atomic_load(&camera_press):0;
+        size_t used=strlen(response);
+        snprintf(response+used,LINE_SIZE-used," %u",recent_press);
+    }
+    if (protocol>=9) {
+        size_t used=strlen(response);
+        snprintf(response+used,LINE_SIZE-used," %u",atomic_load(&oled_report));
     }
     if (!usb) {
         char signature[65];
@@ -395,8 +435,9 @@ void app_main(void) {
     size_t used=0;
     TickType_t last_display_refresh=0;
     TickType_t setup_display_started=xTaskGetTickCount();
-    enum { VIEW_UNDRAWN, VIEW_STATUS, VIEW_SLEEP, VIEW_SLEEP_ANIMATION, VIEW_READY, VIEW_MUTED,
-        VIEW_TALK, VIEW_LIVE } drawn=VIEW_UNDRAWN;
+    int drawn=VIEW_UNDRAWN;
+    unsigned sleep_draws=0;
+    PanelState panel={.slot=atomic_load(&selection)};
     TickType_t sleep_idle_since=setup_display_started, sleep_frame_at=0;
     unsigned sleep_frame=0;
     bool sleep_animation=false;
@@ -407,7 +448,6 @@ void app_main(void) {
     wifi_setup_cookie=0;
     TickType_t control_pressed_at=0;
     bool control_held=false;
-    bool early_wake_sent=false;
     bool wake_hint=false;
     bool starting_call=false, muted_hint=false, voice_banner_shown=false;
     TickType_t call_started=0, muted_since=0;
@@ -427,16 +467,11 @@ void app_main(void) {
                 if (!level) {
                     control_pressed_at=xTaskGetTickCount();
                     control_held=true;
-                    early_wake_sent=controller_idle();
-                    if (!early_wake_sent && atomic_load(&mode)==4) {
+                    if ((atomic_load(&feedback)&MODE_MASK)==4) {
                         starting_call=true;
                         call_started=control_pressed_at;
                     }
-                    if (early_wake_sent) {
-                        unsigned click=atomic_fetch_add(&clicks,1)+1;
-                        if (!click) click=atomic_fetch_add(&clicks,1)+1;
-                        atomic_store(&early_wake_click,click);
-                        atomic_store(&early_wake_at,control_pressed_at);
+                    if (controller_idle()) {
                         wake_hint=true;
                         if (!recent(atomic_load(&usb_seen)) && !recent(atomic_load(&wifi_seen))) {
                             setup_display_started=control_pressed_at;
@@ -444,15 +479,8 @@ void app_main(void) {
                         }
                     }
                 } else if (control_held) {
-                    if (!early_wake_sent && xTaskGetTickCount()-control_pressed_at>=pdMS_TO_TICKS(3000))
-                        atomic_fetch_add(&long_presses,1);
-                    else if (!early_wake_sent) {
-                        atomic_fetch_add(&clicks,1);
-                        if (!recent(atomic_load(&usb_seen)) && !recent(atomic_load(&wifi_seen))) {
-                            setup_display_started=xTaskGetTickCount();
-                            setup_requested=true;
-                        }
-                    }
+                    TickType_t released_at=xTaskGetTickCount();
+                    standby_press(released_at-control_pressed_at>=pdMS_TO_TICKS(3000),released_at);
                     control_held=false;
                 }
             }
@@ -461,7 +489,7 @@ void app_main(void) {
         }
         if (control_held && xTaskGetTickCount()-control_pressed_at>=pdMS_TO_TICKS(3000)) {
             control_held=false;
-            if (!early_wake_sent) atomic_fetch_add(&long_presses,1);
+            standby_press(true,xTaskGetTickCount());
         }
         uint8_t byte;
         while (uart_read_bytes(UART_NUM_0,&byte,1,0)==1) {
@@ -483,26 +511,43 @@ void app_main(void) {
             } else if (used<sizeof(request)-1) request[used++]=byte;
             else used=sizeof(request);
         }
-        bool wired=recent(atomic_load(&usb_seen)), wireless=recent(atomic_load(&wifi_seen));
-        unsigned state=atomic_load(&mode);
+        unsigned last_usb=atomic_load(&usb_seen), last_wifi=atomic_load(&wifi_seen);
+        bool wired=recent(last_usb), wireless=recent(last_wifi);
+        unsigned flags=atomic_load(&feedback);
+        unsigned state=flags&MODE_MASK, slot=atomic_load(&selection);
         bool linked=wired||wireless;
         TickType_t now=xTaskGetTickCount();
-        bool active=linked&&state!=0;
-        bool ptt_open=active&&state==3&&!stable[PTT_PIN];
+        bool phone_asleep=linked&&(flags&PHONE_ASLEEP);
+        bool phone_awake=(flags&SCREEN_STATE_REPORTED)&&!(flags&PHONE_ASLEEP)&&
+            (screen_report_recent(last_usb,now)||screen_report_recent(last_wifi,now));
+        bool ptt_held=!stable[PTT_PIN];
+        PanelView panel_display=panel_view(&panel,(PanelInput){
+            .now_ms=(uint32_t)now*portTICK_PERIOD_MS,
+            .slot=slot,.reported_slot=(flags>>FEEDBACK_SLOT_SHIFT)&3,.mode=state,
+            .linked=linked,.phone_asleep=phone_asleep,.ptt_held=ptt_held
+        });
+        bool switch_ready=panel_display==PANEL_SWITCH_READY;
+        bool active=linked&&state!=0&&!phone_asleep&&!switch_ready;
+        bool ptt_open=panel_display==PANEL_PTT_TALK;
         bool continuous_open=active&&state==5;
         if (ptt_open || continuous_open) voice_banner_shown=true;
         else if (!active || state==4) voice_banner_shown=false;
-        if (starting_call && now-call_started>=pdMS_TO_TICKS(10000)) starting_call=false;
-        if ((starting_call || voice_banner_shown) && active && state==2) {
+        if (linked&&!phone_asleep&&state==4) {
+            starting_call=true;
+            call_started=now;
+        } else if (!linked||phone_asleep||(starting_call&&now-call_started>=pdMS_TO_TICKS(10000))) {
+            starting_call=false;
+        }
+        if ((starting_call || voice_banner_shown || previous_led_mode==4) && active && state==2 && !ptt_held) {
             starting_call=false;
             voice_banner_shown=false;
             muted_hint=true;
             muted_since=now;
         }
-        if (muted_hint && (!active || state!=2 || now-muted_since>=pdMS_TO_TICKS(2700)))
+        if (muted_hint && (!active || state!=2 || ptt_held || now-muted_since>=pdMS_TO_TICKS(2700)))
             muted_hint=false;
-        bool preparing=(active&&state==4)||(starting_call&&!active);
-        if (active || now-atomic_load(&early_wake_at)>=pdMS_TO_TICKS(6500)) wake_hint=false;
+        bool preparing=switch_ready||(active&&state==4)||(starting_call&&!active);
+        if (active || now-control_pressed_at>=pdMS_TO_TICKS(6500)) wake_hint=false;
         if (state!=previous_led_mode) {
             previous_led_mode=state;
             led_mode_started=now;
@@ -511,7 +556,7 @@ void app_main(void) {
         if (active) setup_requested=false;
         bool show_setup=(!linked_once||setup_requested) &&
             now-setup_display_started<pdMS_TO_TICKS(setup_display_ms);
-        bool show_status=active||show_setup||wake_hint||starting_call;
+        bool show_status=active||show_setup||wake_hint||starting_call||switch_ready||phone_awake;
         if (show_status || input_changed) {
             sleep_idle_since=now;
             sleep_animation=false;
@@ -519,13 +564,13 @@ void app_main(void) {
             sleep_animation=true;
         }
         bool flash_fast=((now-led_mode_started)/pdMS_TO_TICKS(225)&1)==0;
-        bool wake_flash=wake_hint&&((now-atomic_load(&early_wake_at))/pdMS_TO_TICKS(400)&1)==0;
+        bool wake_flash=wake_hint&&((now-control_pressed_at)/pdMS_TO_TICKS(400)&1)==0;
+        TickType_t ready_started=starting_call&&!active?call_started:led_mode_started;
         bool ready_flash=preparing&&(!stable[STANDBY_PIN]||
-            ((now-(starting_call?call_started:led_mode_started))/pdMS_TO_TICKS(400)&1)==0);
-        unsigned slot=atomic_load(&selection);
+            ((now-ready_started)/pdMS_TO_TICKS(400)&1)==0);
         gpio_set_level(GPIO_NUM_19,active&&(state==5||(state==3&&flash_fast)));
         gpio_set_level(GPIO_NUM_13,active&&state==5);
-        bool show_selection=active||wake_hint||starting_call;
+        bool show_selection=active||wake_hint||starting_call||switch_ready;
         gpio_set_level(GPIO_NUM_26,wake_flash||ready_flash||(active&&state!=4));
         gpio_set_level(GPIO_NUM_27,show_selection&&slot==1);
         gpio_set_level(GPIO_NUM_32,show_selection&&slot==2);
@@ -534,8 +579,10 @@ void app_main(void) {
         else if (preparing) view=VIEW_READY;
         else if (continuous_open) view=VIEW_LIVE;
         else if (ptt_open) view=VIEW_TALK;
+        else if (panel_display==PANEL_PTT_WAIT) view=VIEW_WAIT;
         else if (muted_hint) view=VIEW_MUTED;
 
+        int previous_view=drawn;
         if (view==VIEW_SLEEP_ANIMATION) {
             if (drawn!=view || now-sleep_frame_at>=pdMS_TO_TICKS(1500)) {
                 sleep_frame=drawn==view?(sleep_frame+1)%SLEEP_FRAMES:0;
@@ -547,11 +594,12 @@ void app_main(void) {
             if (drawn!=view) {
                 static const char *const title[]={
                     [VIEW_SLEEP]="Sleep", [VIEW_READY]="READY", [VIEW_MUTED]="MUTED",
-                    [VIEW_TALK]="TALK", [VIEW_LIVE]="LIVE"
+                    [VIEW_TALK]="TALK", [VIEW_LIVE]="LIVE", [VIEW_WAIT]="WAIT"
                 };
                 static const char *const caption[]={
                     [VIEW_SLEEP]="", [VIEW_READY]="", [VIEW_MUTED]="    PRESS TO TALK",
-                    [VIEW_TALK]="        MIC ON", [VIEW_LIVE]="     CONTINUOUS"
+                    [VIEW_TALK]="        MIC ON", [VIEW_LIVE]="     CONTINUOUS",
+                    [VIEW_WAIT]="    CHECKING MIC"
                 };
                 bool ok=draw_banner(title[view],caption[view])&&(drawn!=VIEW_UNDRAWN||oled_on());
                 drawn=ok?view:VIEW_UNDRAWN;
@@ -576,9 +624,13 @@ void app_main(void) {
             }
             const char *states[]={"STANDBY","CALL","MIC MUTED","MIC OPEN","READY","MIC ON CONTINUOUS"};
             ok=ok&&row(2,title)&&row(3,wired?"USB CONNECTED":wireless?"WIFI CONNECTED":"PHONE WAIT")&&
-                row(4,address)&&row(5,active?states[state]:wake_hint?"WAKING PHONE":"SETUP STATUS")&&
+                row(4,address)&&row(5,active?states[state]:wake_hint?"WAKING PHONE":phone_awake?"STANDBY":"SETUP STATUS")&&
                 (drawn!=VIEW_UNDRAWN||oled_on());
             drawn=ok?VIEW_STATUS:VIEW_UNDRAWN;
+        }
+        if (oled&&drawn!=previous_view) {
+            if (drawn==VIEW_SLEEP) ++sleep_draws;
+            atomic_store(&oled_report,(sleep_draws<<4)|(unsigned)drawn);
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }

@@ -7,7 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$firmwareVersion = '2.0.4'
+$firmwareVersion = '2.1.2'
 $images = [ordered]@{
     '0x1000'   = 'bootloader.bin'
     '0x8000'   = 'partition-table.bin'

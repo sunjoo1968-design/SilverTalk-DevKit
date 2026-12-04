@@ -17,6 +17,19 @@ final class VoiceLabels {
   static boolean connecting(String s){return one(s,"연결 중","연결 중…","연결 중...","다시 연결 중","connecting","connecting…","connecting...","reconnecting");}
   static boolean limit(String s){return one(s,"일일 한도에 도달했습니다","음성 사용 한도에 도달했습니다","일시적으로 음성을 사용할 수 없습니다","daily limit reached","you've reached your daily limit","voice limit reached","voice is temporarily unavailable");}
   static boolean acknowledge(String s){return one(s,"알겠습니다","확인","got it","okay","ok");}
+  static boolean supportsLiveCamera(int service){return service==VoiceService.GEMINI||service==VoiceService.CHATGPT;}
+  // Live camera controls only. Camera switching, photo capture and screen sharing are different actions.
+  static int cameraAction(String label,String state,boolean checkable,boolean checked){
+    if(one(label,"카메라 켜기","카메라 공유 시작","동영상 스트리밍 켜기","동영상 공유 시작","turn on camera",
+        "turn on your camera","start camera","enable camera","start video","start video sharing","share camera","turn on video streaming"))return 1;
+    if(one(label,"카메라 끄기","카메라 공유 중지","동영상 스트리밍 끄기","동영상 공유 중지","turn off camera",
+        "turn off your camera","stop camera","disable camera","stop video","stop video sharing","stop sharing camera","turn off video streaming"))return 2;
+    if(one(label,"카메라 전환","toggle camera"))return checkable?(checked?2:1):0;
+    if(!one(label,"camera","카메라","live camera","카메라 공유"))return 0;
+    if(one(state,"on","켜짐","공유 중"))return 2;
+    if(one(state,"off","꺼짐","공유 안 함"))return 1;
+    return checkable?(checked?2:1):0;
+  }
   static boolean piStart(String s){
     return one(s,"call","start call","start a call","start voice call","voice call","call pi","통화 시작","pi와 통화");
   }

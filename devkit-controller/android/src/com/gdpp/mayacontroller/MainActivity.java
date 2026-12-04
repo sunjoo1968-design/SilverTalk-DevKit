@@ -53,6 +53,11 @@ public final class MainActivity extends Activity {
     setupOpen=visible;
     setup.setVisibility(visible?android.view.View.VISIBLE:android.view.View.GONE);
   }
+  private void openRotationPermission(){
+    if(Settings.System.canWrite(this)){message("가로 화면 요청에 필요한 권한이 허용되어 있습니다.");return;}
+    try{startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,Uri.parse("package:"+getPackageName())));}
+    catch(android.content.ActivityNotFoundException e){message("갤럭시 시스템 설정에서 화면 회전을 조정해 주세요.");}
+  }
   @Override public void onCreate(Bundle saved) {
     super.onCreate(saved);
     LinearLayout page=new LinearLayout(this);
@@ -85,6 +90,26 @@ public final class MainActivity extends Activity {
     button(page,"보호자 PIN 설정",()->askPin(true));
     text(page,"먼저 갤럭시에서 두 공식 앱에 로그인하고 음성 대화가 되는지 확인하세요.",16);
     addServiceAssignments(page);
+    Switch landscape=new Switch(this);
+    landscape.setText("AI 통화 중 가로 화면 요청");
+    landscape.setChecked(prefs().getBoolean(CallOrientation.ENABLED,false));
+    page.addView(landscape);
+    landscape.setOnCheckedChangeListener((view,on)->{
+      prefs().edit().putBoolean(CallOrientation.ENABLED,on).apply();
+      if(on&&!Settings.System.canWrite(this))openRotationPermission();
+      if(!on)new CallOrientation(this).idle();
+    });
+    Switch keepLandscape=new Switch(this);
+    keepLandscape.setText("홈 화면과 통화 종료 후에도 가로 유지");
+    keepLandscape.setChecked(prefs().getBoolean(CallOrientation.ALWAYS,false));
+    page.addView(keepLandscape);
+    keepLandscape.setOnCheckedChangeListener((view,on)->{
+      prefs().edit().putBoolean(CallOrientation.ALWAYS,on).apply();
+      if(on&&!Settings.System.canWrite(this))openRotationPermission();
+      else new CallOrientation(this).idle();
+    });
+    button(page,"가로 화면 설정 권한",this::openRotationPermission);
+    text(page,"시스템 설정 변경을 허용하면 가로 화면을 요청합니다. 세로 전용 AI 앱은 자체 화면 방향을 따릅니다.",15);
     text(page,"접근성 설정에서 ‘SilverTalk 박스 연결’을 켜고 이 화면으로 돌아오세요.",16);
     button(page,"접근성 설정 열기",()->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
     text(page,"PD 허브에 충전기와 박스를 꽂고 USB 연결을 허용하세요.",16);
@@ -375,7 +400,12 @@ public final class MainActivity extends Activity {
       if(!CalendarVoice.enabled(this))message("일정을 읽으려면 캘린더 권한이 필요합니다.");
     }
   }
-  @Override protected void onResume(){super.onResume();CalendarVoice.refresh(this);handler.post(tick);}
+  @Override protected void onResume(){
+    super.onResume();
+    if(prefs().getBoolean(CallOrientation.ALWAYS,false))new CallOrientation(this).idle();
+    CalendarVoice.refresh(this);
+    handler.post(tick);
+  }
   @Override protected void onPause(){handler.removeCallbacks(tick);super.onPause();}
 }
 

@@ -1,6 +1,6 @@
 # SilverTalk DevKit 캐리어 PCB r1.0
 
-제작자 SunjooAn · 캐리어 PCB r1.0 · ESP32 DevKit 펌웨어 2.0.4
+제작자 SunjooAn · 캐리어 PCB r1.0 · ESP32 DevKit 펌웨어 2.1.2
 
 SilverTalk의 패널 부품을 배선 하네스로 꽂고, ESP32 DevKit을 교체할 수 있는 2층 캐리어입니다. 대상은 ESP32-WROOM-32 USB-C DevKit 중 **양쪽 15핀, 한 줄 피치 2.54 mm, 두 줄 중심 간격 25.00 mm**인 보드입니다.
 
