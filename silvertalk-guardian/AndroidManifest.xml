@@ -1,0 +1,22 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="kr.silvertalk.devkit.guardian" android:versionCode="41" android:versionName="1.21.9-dev">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+  <uses-permission android:name="kr.silvertalk.devkit.live.permission.MANAGE" />
+  <queries><package android:name="kr.silvertalk.devkit.live" /></queries>
+  <application android:label="SilverTalk 관리" android:icon="@drawable/guardian_icon"
+      android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+    <activity android:name=".RemoteActivity" android:exported="false" />
+    <activity android:name=".PairScanActivity" android:exported="false" android:screenOrientation="portrait" />
+    <provider android:name=".PairImageProvider" android:authorities="kr.silvertalk.devkit.guardian.pairing"
+        android:exported="false" android:grantUriPermissions="true" />
+    <activity android:name=".GuardianActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

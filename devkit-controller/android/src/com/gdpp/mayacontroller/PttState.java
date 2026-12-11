@@ -6,6 +6,9 @@ final class PttState {
   private boolean carryMode, continuous;
   private int service=0;private boolean live=false,busy=false;
   private long received=0,epoch=0;
+  private long holdLease=750;
+  private long inactiveSince=-1;
+  synchronized void holdLease(long value){holdLease=value;}
   synchronized void enable(){if(!enabled)blocked=true;enabled=true;}
   synchronized void input(boolean down,long now){
     received=now;
@@ -14,6 +17,14 @@ final class PttState {
     held=down;
   }
   synchronized void context(int app,boolean active,boolean transition){
+    context(app,active,transition,0,0);
+  }
+  synchronized void context(int app,boolean active,boolean transition,long now,long uiGrace){
+    if(active||transition||app!=service||!held||!open)inactiveSince=-1;
+    else if(live&&uiGrace>0){
+      if(inactiveSince<0)inactiveSince=now;
+      active=now-inactiveSince<uiGrace;
+    }
     if(carryMode){
       if(!transition){
         if(!active)mode=false;
@@ -30,7 +41,7 @@ final class PttState {
   synchronized void disconnected(){continuous=false;open=false;held=false;blocked=true;epoch++;}
   synchronized boolean enabled(){return enabled;}
   synchronized boolean muted(long now){
-    if(held&&now-received>750){open=false;blocked=true;epoch++;held=false;}
+    if(held&&now-received>holdLease){open=false;blocked=true;epoch++;held=false;}
     return mode&&(!(open||continuous)||!live||busy);
   }
   synchronized boolean continuous(){return continuous;}
@@ -42,7 +53,10 @@ final class PttState {
   }
   synchronized long epoch(){return epoch;}
   synchronized boolean held(){return held;}
-  synchronized boolean permits(int app,boolean mute,long version,long now){return enabled&&service==app&&epoch==version&&muted(now)==mute;}
+  synchronized boolean permits(int app,boolean mute,long version,long now){
+    boolean current=muted(now);
+    return enabled&&service==app&&epoch==version&&current==mute;
+  }
 }
 
 

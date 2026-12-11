@@ -1,0 +1,13 @@
+SilverTalk Live third-party libraries
+
+OkHttp 4.12.0 and Okio 3.6.0
+Copyright Square, Inc. and contributors
+https://github.com/square/okhttp
+https://github.com/square/okio
+
+Kotlin standard library 1.9.10
+Copyright JetBrains s.r.o. and Kotlin contributors
+https://github.com/JetBrains/kotlin
+
+Licensed under the Apache License, Version 2.0.
+https://www.apache.org/licenses/LICENSE-2.0

@@ -1,0 +1,68 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="kr.silvertalk.devkit.live" android:versionCode="44" android:versionName="1.21.9-dev">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.READ_CALENDAR" />
+  <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+  <permission android:name="kr.silvertalk.devkit.live.permission.MANAGE" android:protectionLevel="signature" />
+  <queries>
+    <package android:name="com.google.android.apps.bard" />
+    <package android:name="com.google.android.googlequicksearchbox" />
+    <package android:name="com.sesame.consumer" />
+    <package android:name="com.openai.chatgpt" />
+    <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+  </queries>
+  <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <application android:name="kr.silvertalk.devkit.LiveApp" android:label="SilverTalk Live" android:icon="@drawable/live_icon"
+      android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+    <activity android:name="kr.silvertalk.devkit.LiveActivity" android:exported="true"
+        android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+      </intent-filter>
+      <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+          android:resource="@xml/usb_board_filter" />
+    </activity>
+    <receiver android:name="kr.silvertalk.devkit.LiveUsbPermission" android:exported="false" />
+    <receiver android:name="kr.silvertalk.devkit.LiveStartup" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+    <receiver android:name="kr.silvertalk.devkit.CalendarVoice" android:exported="false">
+      <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+    </receiver>
+    <activity android:name="kr.silvertalk.devkit.CalendarGrantActivity" android:exported="true"
+        android:permission="kr.silvertalk.devkit.live.permission.MANAGE" />
+    <provider android:name="kr.silvertalk.devkit.GuardianProvider"
+        android:authorities="kr.silvertalk.devkit.live.guardian" android:exported="true"
+        android:permission="kr.silvertalk.devkit.live.permission.MANAGE" />
+    <activity android:name="kr.silvertalk.devkit.WakeActivity" android:exported="false"
+        android:excludeFromRecents="true" />
+    <service android:name="kr.silvertalk.devkit.SesameControlService" android:label="SilverTalk Live 박스 제어"
+        android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+        android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Controls an attached SilverTalk panel and handles voice service selection while the phone display is off." />
+      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/live_accessibility" />
+    </service>
+    <service android:name="kr.silvertalk.devkit.RemoteCheckinJob" android:exported="false"
+        android:permission="android.permission.BIND_JOB_SERVICE" />
+  </application>
+</manifest>

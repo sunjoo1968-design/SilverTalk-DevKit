@@ -1,5 +1,11 @@
 # SilverTalk DevKit
 
+Gemini Live, A/B 음성 서비스 전환, 국내 데이터 조회와 별도 보호자 앱의 설치 방법은 [SilverTalk Live](silvertalk-live/README.md)를 참고하세요. 제작자 SunjooAn · Live 1.21.9-dev · 관리 1.21.9-dev.
+
+**1.21.9-dev 공개 배포 파일**
+
+[SilverTalk Live APK](downloads/1.21.9-dev/SilverTalk-Live-1.21.9-dev.apk) · [SilverTalk 관리 APK](downloads/1.21.9-dev/SilverTalk-Guardian-1.21.9-dev.apk) · [NAS 원격 중계 ZIP](downloads/1.21.9-dev/SilverTalk-NAS-Relay-1.21.9-dev.zip)
+
 제작자 SunjooAn · 갤럭시 앱 1.13.4 · ESP32 DevKit 펌웨어 2.1.2
 
 대기 버튼을 한 번 짧게 누르면 음소거 대화 대기까지 이어지고, 3초 누르면 지원되는 통화의 카메라 공유를 전환합니다. 갤럭시 화면이 켜져 있으면 통화 상태가 잠시 비어도 OLED는 대기 표시를 유지합니다. 가로 유지 옵션을 켜면 Gemini Live는 통화 종료 뒤에도 가로를 유지합니다. Sesame은 기존 앱의 세로 화면으로 열립니다. [버튼과 OLED 확인](devkit-controller/docs/Wi-Fi-OTA.md#oled-표시-시험)

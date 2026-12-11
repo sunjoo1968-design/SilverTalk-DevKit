@@ -17,7 +17,9 @@ final class VoiceLabels {
   static boolean connecting(String s){return one(s,"연결 중","연결 중…","연결 중...","다시 연결 중","connecting","connecting…","connecting...","reconnecting");}
   static boolean limit(String s){return one(s,"일일 한도에 도달했습니다","음성 사용 한도에 도달했습니다","일시적으로 음성을 사용할 수 없습니다","daily limit reached","you've reached your daily limit","voice limit reached","voice is temporarily unavailable");}
   static boolean acknowledge(String s){return one(s,"알겠습니다","확인","got it","okay","ok");}
-  static boolean supportsLiveCamera(int service){return service==VoiceService.GEMINI||service==VoiceService.CHATGPT;}
+  static boolean supportsLiveCamera(int service){
+    return service==VoiceService.GEMINI||service==VoiceService.CHATGPT||service==VoiceService.NATIVE_LIVE;
+  }
   // Live camera controls only. Camera switching, photo capture and screen sharing are different actions.
   static int cameraAction(String label,String state,boolean checkable,boolean checked){
     if(one(label,"카메라 켜기","카메라 공유 시작","동영상 스트리밍 켜기","동영상 공유 시작","turn on camera",

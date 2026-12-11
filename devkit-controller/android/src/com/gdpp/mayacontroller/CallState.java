@@ -3,8 +3,12 @@ package kr.silvertalk.devkit;
 /** A missing foreground window is not an acknowledgement that a call ended. */
 final class CallState {
   private final boolean[] active=new boolean[VoiceService.COUNT+1];
-  private final long[] since={-1,-1,-1,-1,-1};
-  private final long[] idleSince={-1,-1,-1,-1,-1};
+  private final long[] since=new long[VoiceService.COUNT+1];
+  private final long[] idleSince=new long[VoiceService.COUNT+1];
+  CallState(){
+    java.util.Arrays.fill(since,-1);
+    java.util.Arrays.fill(idleSince,-1);
+  }
   void ended(int service){if(VoiceService.valid(service)){active[service]=false;since[service]=-1;idleSince[service]=-1;}}
   boolean anyActive(){
     for(int service=1;service<=VoiceService.COUNT;service++)if(active[service])return true;
@@ -23,7 +27,7 @@ final class CallState {
     else if(screen==AppSequence.Screen.ACTIVE){
       idleSince[service]=-1;
       if(since[service]<0)since[service]=now;
-      if(service==1||now-since[service]>=2000)active[service]=true;
+      if(service==VoiceService.SESAME||service==VoiceService.NATIVE_LIVE||now-since[service]>=2000)active[service]=true;
     }else{since[service]=-1;idleSince[service]=-1;}
     return active[service]&&screen==AppSequence.Screen.ACTIVE;
   }

@@ -19,7 +19,10 @@ public final class WakeActivity extends Activity {
     }
     TextView label=new TextView(this);
     label.setTextSize(22);
-    label.setText("음성 대화 준비 중\nSunjooAn · "+ReleaseVersion.NAME);
+    String version=ReleaseVersion.NAME;
+    try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+    catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+    label.setText("음성 대화 준비 중\nSunjooAn · "+version);
     setContentView(label);
     KeyguardManager lock=getSystemService(KeyguardManager.class);
     if (lock!=null && lock.isKeyguardLocked()) {
@@ -31,7 +34,7 @@ public final class WakeActivity extends Activity {
     } else {
       label.postDelayed(this::finish,350);
     }
-    label.postDelayed(this::finish,2200);
+    label.postDelayed(this::finish,lock!=null&&lock.isDeviceSecure()?23000:2200);
   }
 }
 

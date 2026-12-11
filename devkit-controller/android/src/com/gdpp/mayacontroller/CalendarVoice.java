@@ -28,8 +28,13 @@ public final class CalendarVoice extends BroadcastReceiver {
 
   static boolean enabled(Context context){
     return context.getSharedPreferences(ControllerLink.SETTINGS,0).getBoolean("calendarVoice",false)
-        && context.checkSelfPermission(Manifest.permission.READ_CALENDAR)==PackageManager.PERMISSION_GRANTED;
+        && context.checkSelfPermission(Manifest.permission.READ_CALENDAR)==PackageManager.PERMISSION_GRANTED
+        && (!isLive(context)||(liveCalendar(context)>0&&context.getSharedPreferences("live-profile",0)
+            .getBoolean("service.calendarVoice",true)));
   }
+
+  private static boolean isLive(Context context){return context.getPackageName().endsWith(".live");}
+  private static long liveCalendar(Context context){return context.getSharedPreferences("live-profile",0).getLong("calendarId",0);}
 
   @Override public void onReceive(Context context,Intent intent){
     Context app=context.getApplicationContext();
@@ -54,7 +59,8 @@ public final class CalendarVoice extends BroadcastReceiver {
     String channel="controller-boot";
     manager.createNotificationChannel(new android.app.NotificationChannel(channel,"박스 연결 확인",
         android.app.NotificationManager.IMPORTANCE_DEFAULT));
-    PendingIntent open=PendingIntent.getActivity(context,620,new Intent(context,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
+    Intent launcher=context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+    PendingIntent open=launcher==null?null:PendingIntent.getActivity(context,620,launcher,PendingIntent.FLAG_IMMUTABLE);
     if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return;
     manager.notify(620,new android.app.Notification.Builder(context,channel)
         .setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle("SilverTalk 박스 연결 확인")
@@ -73,7 +79,13 @@ public final class CalendarVoice extends BroadcastReceiver {
     ContentUris.appendId(list,now+14*DAY);
     ContentResolver resolver=context.getContentResolver();
     String[] cols={"event_id","begin","title"};
-    try(Cursor events=resolver.query(list.build(),cols,"visible=1 AND allDay=0 AND (eventStatus IS NULL OR eventStatus!=2)",null,"begin ASC")){
+    String filter="visible=1 AND allDay=0 AND (eventStatus IS NULL OR eventStatus!=2)";
+    String[] filterArgs=null;
+    if(isLive(context)){
+      filter+=" AND calendar_id=?";
+      filterArgs=new String[]{Long.toString(liveCalendar(context))};
+    }
+    try(Cursor events=resolver.query(list.build(),cols,filter,filterArgs,"begin ASC")){
       while(events!=null && events.moveToNext()){
         try(Cursor reminders=resolver.query(CalendarContract.Reminders.CONTENT_URI,new String[]{"minutes"},
             "event_id=? AND (method=0 OR method=1)",new String[]{events.getString(0)},null)){
@@ -96,6 +108,10 @@ public final class CalendarVoice extends BroadcastReceiver {
   }
 
   static void say(Context context,String text,Runnable complete){
+    speak(context,text,1f,AudioAttributes.USAGE_ALARM,complete,()->{});
+  }
+
+  static Runnable speak(Context context,String text,float speed,int usage,Runnable complete,Runnable failed){
     Handler handler=new Handler(Looper.getMainLooper());
     TextToSpeech[] engine=new TextToSpeech[1];
     boolean[] closed={false};
@@ -108,17 +124,25 @@ public final class CalendarVoice extends BroadcastReceiver {
     engine[0]=new TextToSpeech(context,status->handler.post(()->{
       if(closed[0])return;
       TextToSpeech tts=engine[0];
-      if(status!=TextToSpeech.SUCCESS || tts.setLanguage(Locale.KOREA)<0){stop.run();return;}
-      tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+      if(status!=TextToSpeech.SUCCESS || tts.setLanguage(Locale.KOREA)<0){failed.run();stop.run();return;}
+      java.util.Set<android.speech.tts.Voice> voices=tts.getVoices();
+      if(voices!=null)for(android.speech.tts.Voice voice:voices){
+        if("ko".equals(voice.getLocale().getLanguage())&&!voice.isNetworkConnectionRequired()
+            &&(voice.getFeatures()==null||!voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))
+            &&tts.setVoice(voice)==TextToSpeech.SUCCESS)break;
+      }
+      tts.setSpeechRate(speed);
+      tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(usage)
           .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
       tts.setOnUtteranceProgressListener(new UtteranceProgressListener(){
         @Override public void onStart(String id){}
         @Override public void onDone(String id){handler.post(stop);}
-        @Override public void onError(String id){handler.post(stop);}
+        @Override public void onError(String id){handler.post(()->{if(!closed[0])failed.run();stop.run();});}
       });
-      if(tts.speak(text,TextToSpeech.QUEUE_FLUSH,null,"calendar-reminder")==TextToSpeech.ERROR)stop.run();
+      if(tts.speak(text,TextToSpeech.QUEUE_FLUSH,null,"silvertalk-readout")==TextToSpeech.ERROR){failed.run();stop.run();}
     }));
-    handler.postDelayed(stop,8500);
+    handler.postDelayed(stop,usage==AudioAttributes.USAGE_ALARM?8500:Math.min(90000,10000+text.length()*100L));
+    return stop;
   }
 }
 

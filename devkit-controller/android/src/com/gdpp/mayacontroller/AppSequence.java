@@ -73,7 +73,7 @@ final class AppSequence {
     return Action.NONE;
   }
   private boolean activeConfirmed(long now){
-    if(working==VoiceService.SESAME)return true;
+    if(working==VoiceService.SESAME||working==VoiceService.NATIVE_LIVE)return true;
     if(activeSince<0)activeSince=now;
     return now-activeSince>=2000;
   }
@@ -91,6 +91,12 @@ final class AppSequence {
     ambiguousSince=-1;
     if(screen==Screen.UNKNOWN)return Action.NONE;
     if(phase==Phase.SOURCE){
+      if(screen==Screen.BLOCKED&&working==VoiceService.NATIVE_LIVE){
+        if(switching){target(now);return Action.NONE;}
+        if(stopRequested){finish();return Action.NONE;}
+        phase=Phase.STARTING;sent=true;deadline=now+35000;
+        return Action.START;
+      }
       if(screen==Screen.BLOCKED&&!switching){fail("선택 앱 음성 한도/오류 안내를 확인하세요");return Action.NONE;}
       if(keepActive && (screen==Screen.ACTIVE||screen==Screen.CONNECTING)){
         phase=Phase.STARTING;sent=(screen==Screen.ACTIVE);deadline=now+35000;
@@ -110,7 +116,13 @@ final class AppSequence {
       return Action.NONE;
     }
     if(phase==Phase.TARGET){
-      if(screen==Screen.BLOCKED){fail("선택 앱 음성 한도/오류로 자동 연결을 중단했어요");return Action.NONE;}
+      if(screen==Screen.BLOCKED){
+        if(working==VoiceService.NATIVE_LIVE&&resume){
+          phase=Phase.STARTING;sent=true;deadline=now+35000;
+          return Action.START;
+        }
+        fail("선택 앱 음성 한도/오류로 자동 연결을 중단했어요");return Action.NONE;
+      }
       if(screen==Screen.ACTIVE){if(activeConfirmed(now))finish();return Action.NONE;}
       if(screen!=Screen.IDLE)return Action.NONE;
       if(!resume){finish();return Action.NONE;}

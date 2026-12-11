@@ -25,12 +25,13 @@ final class ControllerLink {
     void ptt(boolean held);
     void pttReady();
     void disconnected();
+    default void selection(int slot) {}
   }
   static final String SETTINGS="controller-link";
   static final String FIRMWARE_ASSET="silvertalk-devkit-1.9.1.bin";
   private static final String FIRMWARE_SHA256="a43a8618a6b3196dcb49e0b1659c9ce16924ac79776161d088dffeb5adcd97cc";
   static final int PORT=41726;
-  private static final long USB_LINK_TIMEOUT_MS=550, WIFI_LINK_TIMEOUT_MS=1500;
+  static final long USB_LINK_TIMEOUT_MS=1000, WIFI_LINK_TIMEOUT_MS=1800;
   private final Listener listener;
   private final UsbManager usb;
   private final SharedPreferences settings;
@@ -168,7 +169,8 @@ final class ControllerLink {
   }
 
   private static String pollRequest(String nonce,int slot,int mode,int assignments,boolean asleep){
-    return "P "+nonce+" "+slot+" "+mode+" 9 "+VoiceService.slot(assignments,0)+" "+VoiceService.slot(assignments,1)+" "+(asleep?1:0);
+    return "P "+nonce+" "+slot+" "+mode+" 9 "+VoiceService.panelService(VoiceService.slot(assignments,0))
+        +" "+VoiceService.panelService(VoiceService.slot(assignments,1))+" "+(asleep?1:0);
   }
 
   String updateOverWifi(Context context,Uri file,java.util.function.Consumer<String> status) throws IOException {
@@ -389,18 +391,20 @@ final class ControllerLink {
       if (id<0 || count<0 || nextChoice<1 || nextChoice>2 || held<0 || held>1) return false;
       if (wakeClick<0 || wakeClick>0xffffffffL || cameraPress<0 || cameraPress>0xffffffffL) return false;
       if(fields.length>=11&&(oledReport<0||oledReport>0xffffffffL||(oledReport&15)>=OLED_VIEWS.length))return false;
-      boolean fresh=boot!=id || !connected || !transport.equals(path);
+      boolean newBoardSession=boot!=id||!connected;
+      boolean fresh=newBoardSession||!transport.equals(path);
       if(oledReport>=0&&(fresh||oledReport!=lastOledReport)){
         android.util.Log.i("MayaNative","OLED "+OLED_VIEWS[(int)(oledReport&15)]+" sleepDraws="+(oledReport>>>4));
       }
       lastOledReport=oledReport;
-      if (fresh) { listener.disconnected(); released=false; }
+      if (newBoardSession) { listener.disconnected(); released=false; }
       boot=id;
       connected=true;
       transport=path;
       lastAnswer=SystemClock.elapsedRealtime();
       listener.status(path+" 연결됨");
       listener.pttReady();
+      listener.selection(nextChoice);
       if (choice!=nextChoice) listener.press(nextChoice-1);
       choice=nextChoice;
       if(wakeClick!=0&&(id!=deliveredWakeBoot||wakeClick!=deliveredWakeClick)){

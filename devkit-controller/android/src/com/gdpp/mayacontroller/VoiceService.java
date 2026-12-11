@@ -1,12 +1,12 @@
 package kr.silvertalk.devkit;
 
 final class VoiceService {
-  static final int SESAME=1, GEMINI=2, CHATGPT=3, PI=4, COUNT=4;
+  static final int SESAME=1, GEMINI=2, CHATGPT=3, PI=4, NATIVE_LIVE=5, COUNT=5;
   static final int DEFAULT_ASSIGNMENTS=SESAME|(GEMINI<<4);
   static final String GOOGLE_APP="com.google.android.googlequicksearchbox";
-  static final String[] TITLES={"","Sesame","Gemini Live","ChatGPT","Pi"};
+  static final String[] TITLES={"","Sesame","Gemini 앱","ChatGPT","Pi","Gemini Live"};
   static final String[] PACKAGES={"","com.sesame.consumer","com.google.android.apps.bard",
-      "com.openai.chatgpt","ai.inflection.pi"};
+      "com.openai.chatgpt","ai.inflection.pi",""};
 
   static boolean valid(int service){return service>=SESAME&&service<=COUNT;}
   static int slot(int pair,int index){
@@ -19,7 +19,9 @@ final class VoiceService {
   }
   static int fromPackage(String name){
     if(GOOGLE_APP.equals(name))return GEMINI;
-    for(int i=1;i<=COUNT;i++)if(PACKAGES[i].equals(name))return i;
+    for(int i=1;i<=COUNT;i++)if(!PACKAGES[i].isEmpty()&&PACKAGES[i].equals(name))return i;
     return 0;
   }
+
+  static int panelService(int service){return service==NATIVE_LIVE?GEMINI:service;}
 }
